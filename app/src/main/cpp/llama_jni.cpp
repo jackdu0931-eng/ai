@@ -77,13 +77,30 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
     if (g_prompt_tokens >= g_context_capacity) return env->NewStringUTF("Prompt is larger than the context window; increase context or shorten the chat.");
     llama_memory_clear(llama_get_memory(g_context), true);
     llama_sampler_reset(g_sampler);
-    llama_batch batch = llama_batch_get_one(tokens.data(), (int32_t)tokens.size());
-    if (llama_decode(g_context, batch) != 0) {
-        if (g_cancel_requested.load(std::memory_order_relaxed)) return env->NewStringUTF("Generation stopped while evaluating the prompt.");
-        return env->NewStringUTF("Prompt evaluation failed; try shorter input.");
-    }
     jclass listener_class = env->GetObjectClass(listener);
     jmethodID on_token = listener_class ? env->GetMethodID(listener_class, "onToken", "(Ljava/lang/String;)V") : nullptr;
+    jmethodID on_progress = listener_class ? env->GetMethodID(listener_class, "onProgress", "(Ljava/lang/String;)V") : nullptr;
+
+    // Evaluate the prompt in smaller batches so long prompts do not appear frozen.
+    const int prompt_chunk_size = 128;
+    for (int offset = 0; offset < (int)tokens.size(); offset += prompt_chunk_size) {
+        if (g_cancel_requested.load(std::memory_order_relaxed)) {
+            return env->NewStringUTF("Generation stopped while evaluating the prompt.");
+        }
+        const int chunk_count = std::min(prompt_chunk_size, (int)tokens.size() - offset);
+        llama_batch prompt_batch = llama_batch_get_one(tokens.data() + offset, chunk_count);
+        if (llama_decode(g_context, prompt_batch) != 0) {
+            if (g_cancel_requested.load(std::memory_order_relaxed)) return env->NewStringUTF("Generation stopped while evaluating the prompt.");
+            return env->NewStringUTF("Prompt evaluation failed; try shorter input or a smaller context.");
+        }
+        if (on_progress) {
+            std::string progress = "Evaluating prompt: " + std::to_string(std::min(offset + chunk_count, (int)tokens.size())) + "/" + std::to_string(tokens.size()) + " tokens";
+            jstring message = env->NewStringUTF(progress.c_str());
+            env->CallVoidMethod(listener, on_progress, message);
+            env->DeleteLocalRef(message);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+    }
     std::string result;
     const int available_tokens = std::max(0, g_context_capacity - g_prompt_tokens);
     const int requested_tokens = (int)max_tokens <= 0 ? available_tokens : (int)max_tokens;
