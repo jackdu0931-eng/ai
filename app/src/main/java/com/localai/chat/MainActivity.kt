@@ -82,6 +82,7 @@ private fun splitVisibleGeneration(raw: String): VisibleGeneration {
 
 class MainActivity : ComponentActivity() {
     private var modelPath by mutableStateOf<String?>(null)
+    private var modelDisplayName by mutableStateOf<String?>(null)
     private var ready by mutableStateOf(false)
     private var status by mutableStateOf("Choose a GGUF model to start.")
     private var busy by mutableStateOf(false)
@@ -145,6 +146,7 @@ class MainActivity : ComponentActivity() {
         repeatPenalty = prefs.getFloat("repeat_penalty", 1.1f)
         webSearchEnabled = prefs.getBoolean("web_search_enabled", false)
         prefs.getString("projects", "")?.split("|")?.filter { it.isNotBlank() }?.forEach { projects.add(it) }
+        modelDisplayName = prefs.getString("model_file_name", null)
         val savedModelPath = prefs.getString("model_path", null)?.takeIf { File(it).isFile }
         modelPath = savedModelPath
         setContent {
@@ -153,7 +155,7 @@ class MainActivity : ComponentActivity() {
                 surface = Color(0xFF1B222B), onSurface = Color(0xFFE8EDF4)
             )) {
                 ChatUi(
-                    messages = chat, ready = ready, modelName = modelPath?.let { File(it).name },
+                    messages = chat, ready = ready, modelName = modelDisplayName ?: modelPath?.let { File(it).name },
                     documents = attachedDocuments, webSearchEnabled = webSearchEnabled,
                     terminalOutput = terminalOutput, terminalBusy = terminalBusy,
                     status = status, busy = busy, contextSize = contextSize,
@@ -227,6 +229,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun importModel(uri: Uri) {
+        val selectedModelName = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null } ?: "model.gguf"
         lifecycleScope.launch {
             busy = true; ready = false; status = "Copying model to app storage…"
             val path = withContext(Dispatchers.IO) {
@@ -241,8 +245,9 @@ class MainActivity : ComponentActivity() {
             }
             path.onSuccess { localPath ->
                 modelPath = localPath
+                modelDisplayName = selectedModelName
                 getSharedPreferences("generation_settings", MODE_PRIVATE)
-                    .edit().putString("model_path", localPath).apply()
+                    .edit().putString("model_path", localPath).putString("model_file_name", selectedModelName).apply()
                 loadSelectedModel()
             }.onFailure { status = "Import failed: ${it.message}" }
             busy = false
