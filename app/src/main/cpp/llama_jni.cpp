@@ -122,8 +122,8 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
         g_completion_tokens++;
         // Do not decode beyond the configured context window after the final allowed token.
         if (i + 1 < limit) {
-            batch = llama_batch_get_one(&tok, 1);
-            if (llama_decode(g_context, batch) != 0) break;
+            llama_batch next_batch = llama_batch_get_one(&tok, 1);
+            if (llama_decode(g_context, next_batch) != 0) break;
         }
     }
     if (g_cancel_requested.load(std::memory_order_relaxed)) {
