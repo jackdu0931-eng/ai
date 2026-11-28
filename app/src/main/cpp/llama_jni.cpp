@@ -67,10 +67,9 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
     if (g_prompt_tokens >= g_context_capacity) return env->NewStringUTF("Prompt is larger than the context window; increase context or shorten the chat.");
     llama_memory_clear(llama_get_memory(g_context), true);
     llama_sampler_reset(g_sampler);
-    llama_batch batch = llama_batch_get_one(tokens.data(), (int32_t)tokens.size(), 0, 0);
+    llama_batch batch = llama_batch_get_one(tokens.data(), (int32_t)tokens.size());
     if (llama_decode(g_context, batch) != 0) return env->NewStringUTF("Prompt evaluation failed; try shorter input.");
     std::string result;
-    llama_pos pos = (llama_pos)tokens.size();
     int limit = std::max(1, std::min(512, (int)max_tokens));
     for (int i = 0; i < limit; ++i) {
         llama_token tok = llama_sampler_sample(g_sampler, g_context, -1);
@@ -79,7 +78,7 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
         int bytes = llama_token_to_piece(g_vocab, tok, piece, sizeof(piece), 0, true);
         if (bytes > 0) result.append(piece, bytes);
         g_completion_tokens++;
-        batch = llama_batch_get_one(&tok, 1, pos++, 0);
+        batch = llama_batch_get_one(&tok, 1);
         if (llama_decode(g_context, batch) != 0) break;
     }
     return env->NewStringUTF(result.c_str());
