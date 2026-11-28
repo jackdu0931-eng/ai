@@ -190,7 +190,7 @@ class MainActivity : ComponentActivity() {
             runCatching { NativeLlama.loadModel(path, contextSize, cpuThreads, promptBatchSize, microBatchSize) }.getOrDefault(false)
         }
         if (ready) { loadedContext = contextSize; loadedCpuThreads = cpuThreads; loadedPromptBatch = promptBatchSize; loadedMicroBatch = microBatchSize }
-        status = if (ready) "Model ready • context $loadedContext • thinking budget ${budgetLabel(thinkingBudget)}"
+        status = if (ready) "Model ready • context $loadedContext • output cap $maxOutputTokens"
                  else "Could not load model. Confirm it is a valid GGUF."
     }
 
@@ -263,7 +263,7 @@ class MainActivity : ComponentActivity() {
             liveOutput = ""
             busy = false
             status = if (answer.contains("[Generation stopped]") || answer.startsWith("Generation stopped")) "Generation stopped."
-                     else "Ready • context $loadedContext • budget ${budgetLabel(thinkingBudget)}"
+                     else "Ready • context $loadedContext • max output $maxOutputTokens"
         }
     }
 
