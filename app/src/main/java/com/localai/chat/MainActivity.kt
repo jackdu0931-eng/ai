@@ -837,6 +837,25 @@ private fun ChatUi(
 
 
 @Composable
+private fun ThinkingLevelSelector(selected: String, onSelect: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        AssistChip(
+            onClick = { expanded = true },
+            label = { Text("Thinking: $selected", fontSize = 11.sp) }
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            listOf("Fast", "Balanced", "Deep").forEach { level ->
+                DropdownMenuItem(
+                    text = { Text(level) },
+                    onClick = { onSelect(level); expanded = false }
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun FloatSetting(label: String, value: Float, min: Float, max: Float, step: Float, onChange: (Float) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text("$label: ${String.format(java.util.Locale.US, "%.2f", value)}", style = MaterialTheme.typography.labelLarge)
