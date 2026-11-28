@@ -50,8 +50,8 @@ Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring 
     if (!g_model) { LOGE("Model load failed"); return JNI_FALSE; }
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = (uint32_t)std::max(512, std::min(32768, (int)ctx_size));
-    g_prompt_batch_size = std::clamp((int)batch_size, 16, 2048);
-    g_micro_batch_size = std::clamp((int)micro_batch_size, 16, g_prompt_batch_size);
+    g_prompt_batch_size = std::min(std::clamp((int)batch_size, 16, 2048), (int)cp.n_ctx);
+    g_micro_batch_size = std::min(std::clamp((int)micro_batch_size, 16, 2048), g_prompt_batch_size);
     const unsigned int detected_threads = std::max(1u, std::thread::hardware_concurrency());
     g_cpu_threads = std::clamp((int)threads, 1, (int)detected_threads);
     cp.n_batch = std::min<uint32_t>(cp.n_ctx, (uint32_t)g_prompt_batch_size);
