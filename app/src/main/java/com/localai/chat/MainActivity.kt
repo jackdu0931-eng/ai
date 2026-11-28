@@ -446,7 +446,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val roles = (listOf("system") + recent.map { if (it.user) "user" else "assistant" }).toTypedArray()
-                    val contents = (listOf(systemText) + recent.map { it.text }).toTypedArray()
+                    val isQwen3 = modelPath?.contains("qwen3", ignoreCase = true) == true
+                    val contents = (listOf(systemText) + recent.mapIndexed { index, message ->
+                        if (isQwen3 && message.user && index == recent.lastIndex) {
+                            message.text + "\n/no_think"
+                        } else message.text
+                    }).toTypedArray()
                     var uiChunkCount = 0
                     var firstTokenAtNanos = 0L
                     var lastTokenAtNanos = 0L
@@ -460,7 +465,7 @@ class MainActivity : ComponentActivity() {
                             uiChunkCount++
                             generatedRaw.append(chunk)
                             // Batch UI updates to avoid recomposing the chat for every token.
-                            if (uiChunkCount % 4 == 0) {
+                            if (uiChunkCount % 2 == 0) {
                                 val parsed = splitVisibleGeneration(generatedRaw.toString())
                                 runOnUiThread {
                                     liveThinkingSummary = parsed.summary
