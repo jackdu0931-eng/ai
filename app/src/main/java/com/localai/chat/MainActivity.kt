@@ -173,31 +173,18 @@ class MainActivity : ComponentActivity() {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val recent = chat.takeLast(historyTurns * 2)
-                    val lastUserIndex = recent.indexOfLast { it.user }
-                    val prompt = buildString {
-                        append("<|im_start|>system\nYou are a helpful assistant.\n<|im_end|>\n")
-                        recent.forEachIndexed { index, message ->
-                            if (message.user) {
-                                append("<|im_start|>user\n")
-                                append(message.text)
-                                if (index == lastUserIndex) {
-                                    when (thinkingMode) {
-                                        "On" -> append(" /think")
-                                        "Off" -> append(" /no_think")
-                                    }
-                                }
-                                append("\n<|im_end|>\n")
-                            } else {
-                                append("<|im_start|>assistant\n")
-                                append(message.text)
-                                append("\n<|im_end|>\n")
-                            }
+                    val systemText = buildString {
+                        append("You are a helpful assistant. Answer the user's request directly. Avoid unrelated additions, invented context, and unnecessary commentary. ")
+                        when (thinkingMode) {
+                            "On" -> append("Think carefully before answering, but present only the useful answer.")
+                            "Off" -> append("Give a direct answer without displaying reasoning.")
                         }
-                        append("<|im_start|>assistant\n")
                     }
+                    val roles = (listOf("system") + recent.map { if (it.user) "user" else "assistant" }).toTypedArray()
+                    val contents = (listOf(systemText) + recent.map { it.text }).toTypedArray()
                     var uiChunkCount = 0
                     val pendingUiText = StringBuilder()
-                    val answer = NativeLlama.generate(prompt, thinkingBudget, object : GenerationListener {
+                    val answer = NativeLlama.generateChat(roles, contents, maxOutputTokens, temperature, topK, topP, minP, repeatPenalty, object : GenerationListener {
                         override fun onToken(chunk: String) {
                             uiChunkCount++
                             pendingUiText.append(chunk)
