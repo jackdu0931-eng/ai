@@ -199,7 +199,7 @@ class MainActivity : ComponentActivity() {
             usedTokens = promptTokens + completionTokens
             if (answer.isNotBlank()) chat.add(ChatMessage(answer.trim(), false))
             busy = false
-            status = if (answer.startsWith("Generation stopped")) "Generation stopped."
+            status = if (answer.contains("[Generation stopped]") || answer.startsWith("Generation stopped")) "Generation stopped."
                      else "Ready • context $loadedContext • budget ${budgetLabel(thinkingBudget)}"
         }
     }
