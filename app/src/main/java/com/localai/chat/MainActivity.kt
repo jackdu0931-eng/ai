@@ -32,6 +32,10 @@ class MainActivity : ComponentActivity() {
     private var ready by mutableStateOf(false)
     private var status by mutableStateOf("Choose a GGUF model to start.")
     private var busy by mutableStateOf(false)
+    private var contextSize by mutableIntStateOf(2048)
+    private var maxOutput by mutableIntStateOf(256)
+    private var historyTurns by mutableIntStateOf(4)
+    private var loadedContext by mutableIntStateOf(0)
     private val chat = mutableStateListOf<ChatMessage>()
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -40,13 +44,26 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences("generation_settings", MODE_PRIVATE)
+        contextSize = prefs.getInt("context_size", 2048)
+        maxOutput = prefs.getInt("max_output", 256)
+        historyTurns = prefs.getInt("history_turns", 4)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
                 primary = Color(0xFF9CC7FF), background = Color(0xFF101318),
                 surface = Color(0xFF1B222B), onSurface = Color(0xFFE8EDF4)
             )) {
-                ChatUi(chat, ready, modelPath?.let { File(it).name }, status, busy,
-                    { picker.launch(arrayOf("*/*")) }, ::send)
+                ChatUi(
+                    messages = chat, ready = ready, modelName = modelPath?.let { File(it).name },
+                    status = status, busy = busy, contextSize = contextSize,
+                    maxOutput = maxOutput, historyTurns = historyTurns,
+                    contextNeedsReload = ready && loadedContext != contextSize,
+                    pick = { picker.launch(arrayOf("*/*")) }, send = ::send,
+                    onContextChange = { contextSize = it; prefs.edit().putInt("context_size", it).apply() },
+                    onOutputChange = { maxOutput = it; prefs.edit().putInt("max_output", it).apply() },
+                    onHistoryChange = { historyTurns = it; prefs.edit().putInt("history_turns", it).apply() },
+                    applyContext = ::reloadWithSelectedContext
+                )
             }
         }
     }
@@ -65,12 +82,31 @@ class MainActivity : ComponentActivity() {
                 }
             }
             path.onSuccess { localPath ->
-                modelPath = localPath; status = "Loading model (first load may take a while)…"
-                ready = withContext(Dispatchers.IO) {
-                    runCatching { NativeLlama.loadModel(localPath, 2048) }.getOrDefault(false)
-                }
-                status = if (ready) "Model ready • context 2048" else "Could not load model. Confirm it is a valid GGUF."
+                modelPath = localPath
+                loadSelectedModel()
             }.onFailure { status = "Import failed: ${it.message}" }
+            busy = false
+        }
+    }
+
+    private suspend fun loadSelectedModel() {
+        val path = modelPath ?: return
+        status = "Loading model with context $contextSize…"
+        ready = withContext(Dispatchers.IO) {
+            runCatching { NativeLlama.loadModel(path, contextSize) }.getOrDefault(false)
+        }
+        if (ready) loadedContext = contextSize
+        status = if (ready) "Model ready • context $loadedContext • output limit $maxOutput"
+                 else "Could not load model. Confirm it is a valid GGUF."
+    }
+
+    private fun reloadWithSelectedContext() {
+        if (busy || modelPath == null) return
+        lifecycleScope.launch {
+            busy = true
+            ready = false
+            withContext(Dispatchers.IO) { runCatching { NativeLlama.release() } }
+            loadSelectedModel()
             busy = false
         }
     }
@@ -83,15 +119,16 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val answer = withContext(Dispatchers.IO) {
                 runCatching {
-                    val history = chat.takeLast(8).joinToString("\n") {
+                    val history = chat.takeLast(historyTurns * 2).joinToString("\n") {
                         if (it.user) "user: ${it.text}" else "assistant: ${it.text}"
                     }
                     val prompt = "<|im_start|>system\nYou are a helpful assistant.\n<|im_end|>\n" +
                         history + "\n<|im_start|>assistant\n"
-                    NativeLlama.generate(prompt, 256)
+                    NativeLlama.generate(prompt, maxOutput)
                 }.getOrElse { "Generation error: ${it.message}" }
             }
-            chat.add(ChatMessage(answer.trim(), false)); busy = false; status = "Ready"
+            chat.add(ChatMessage(answer.trim(), false)); busy = false
+            status = "Ready • context $loadedContext • output limit $maxOutput"
         }
     }
 
@@ -104,9 +141,13 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ChatUi(
     messages: List<ChatMessage>, ready: Boolean, modelName: String?, status: String,
-    busy: Boolean, pick: () -> Unit, send: (String) -> Unit
+    busy: Boolean, contextSize: Int, maxOutput: Int, historyTurns: Int,
+    contextNeedsReload: Boolean, pick: () -> Unit, send: (String) -> Unit,
+    onContextChange: (Int) -> Unit, onOutputChange: (Int) -> Unit,
+    onHistoryChange: (Int) -> Unit, applyContext: () -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
+    var showSettings by remember { mutableStateOf(false) }
     val scroll = rememberLazyListState()
     LaunchedEffect(messages.size) { if (messages.isNotEmpty()) scroll.animateScrollToItem(messages.lastIndex) }
     Surface(Modifier.fillMaxSize(), color = Color(0xFF101318)) {
@@ -116,6 +157,7 @@ private fun ChatUi(
                     Text("Local AI", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     Text(modelName ?: "On-device GGUF chat", color = Color(0xFF9BA8B8), fontSize = 12.sp)
                 }
+                TextButton(onClick = { showSettings = true }) { Text("Settings") }
                 OutlinedButton(onClick = pick, enabled = !busy) { Text(if (ready) "Change model" else "Select GGUF") }
             }
             Text(status, color = Color(0xFF9CC7FF), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
@@ -133,11 +175,8 @@ private fun ChatUi(
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = scroll, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(messages) { msg ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = if (msg.user) Arrangement.End else Arrangement.Start) {
-                            Surface(
-                                Modifier.fillMaxWidth(0.88f),
-                                shape = RoundedCornerShape(18.dp),
-                                color = if (msg.user) Color(0xFF263C55) else Color(0xFF1B222B)
-                            ) {
+                            Surface(Modifier.fillMaxWidth(0.88f), shape = RoundedCornerShape(18.dp),
+                                color = if (msg.user) Color(0xFF263C55) else Color(0xFF1B222B)) {
                                 Text(msg.text, Modifier.padding(14.dp), color = Color(0xFFE8EDF4), fontSize = 14.sp)
                             }
                         }
@@ -147,18 +186,56 @@ private fun ChatUi(
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = draft, onValueChange = { draft = it }, modifier = Modifier.weight(1f),
-                    placeholder = { Text("Message Local AI…") }, maxLines = 5, shape = RoundedCornerShape(22.dp)
-                )
-                Button(
-                    onClick = { val value = draft; draft = ""; send(value) },
+                OutlinedTextField(value = draft, onValueChange = { draft = it }, modifier = Modifier.weight(1f),
+                    placeholder = { Text("Message Local AI…") }, maxLines = 5, shape = RoundedCornerShape(22.dp))
+                Button(onClick = { val value = draft; draft = ""; send(value) },
                     enabled = !busy && draft.isNotBlank(), modifier = Modifier.padding(bottom = 4.dp),
-                    shape = CircleShape
-                ) { Text("Send") }
+                    shape = CircleShape) { Text("Send") }
             }
             Text("Runs locally • Your model stays on this device", color = Color(0xFF748092),
                 fontSize = 10.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
+        }
+    }
+
+    if (showSettings) {
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            title = { Text("Generation settings") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SettingDropdown("Context size", contextSize, listOf(512, 1024, 1536, 2048, 3072, 4096), onContextChange)
+                    Text("Changing context requires reloading the model.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    SettingDropdown("Maximum output tokens", maxOutput, listOf(64, 128, 256, 384, 512), onOutputChange)
+                    SettingDropdown("Conversation history (turns)", historyTurns, listOf(1, 2, 4, 6, 8), onHistoryChange)
+                    Text("Higher context uses more RAM. On a 6 GB device, start at 1024–2048.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (contextNeedsReload) TextButton(onClick = { applyContext(); showSettings = false }, enabled = !busy) { Text("Apply & reload") }
+                    TextButton(onClick = { showSettings = false }) { Text("Done") }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingDropdown(label: String, selected: Int, options: List<Int>, onSelect: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Column {
+        Text(label, style = MaterialTheme.typography.labelLarge)
+        Box {
+            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(selected.toString())
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { value ->
+                    DropdownMenuItem(text = { Text(value.toString()) }, onClick = {
+                        onSelect(value); expanded = false
+                    })
+                }
+            }
         }
     }
 }
