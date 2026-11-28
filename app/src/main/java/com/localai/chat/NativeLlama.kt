@@ -11,6 +11,7 @@ internal object NativeLlama {
     external fun generateNative(roles: Array<String>, contents: Array<String>, maxTokens: Int, temperature: Float, topK: Int, topP: Float, minP: Float, repeatPenalty: Float, listener: GenerationListener): String
     external fun getTokenStatsNative(): IntArray
     external fun cancelNative()
+    external fun resetCancelNative()
     external fun releaseNative()
     fun loadModel(path: String, contextSize: Int = 2048, threads: Int = 4, batchSize: Int = 512, microBatchSize: Int = 128) =
         loadModelNative(path, contextSize, threads, batchSize, microBatchSize)
@@ -21,5 +22,6 @@ internal object NativeLlama {
         generateNative(roles, contents, maxTokens, temperature, topK, topP, minP, repeatPenalty, listener)
     fun tokenStats() = getTokenStatsNative()
     fun cancel() = cancelNative()
+    fun resetCancel() = resetCancelNative()
     fun release() = releaseNative()
 }
