@@ -99,6 +99,9 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
             if (llama_decode(g_context, batch) != 0) break;
         }
     }
+    if (g_cancel_requested.load(std::memory_order_relaxed)) {
+        result += "\n\n[Generation stopped]";
+    }
     return env->NewStringUTF(result.c_str());
 }
 
