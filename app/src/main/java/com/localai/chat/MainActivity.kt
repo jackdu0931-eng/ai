@@ -32,8 +32,9 @@ class MainActivity : ComponentActivity() {
     private var ready by mutableStateOf(false)
     private var status by mutableStateOf("Choose a GGUF model to start.")
     private var busy by mutableStateOf(false)
-    private var contextSize by mutableIntStateOf(2048)
-    private var maxOutput by mutableIntStateOf(256)
+    private var contextSize by mutableIntStateOf(4096)
+    private var thinkingBudget by mutableIntStateOf(3277)
+    private var thinkingMode by mutableStateOf("Auto")
     private var historyTurns by mutableIntStateOf(4)
     private var loadedContext by mutableIntStateOf(0)
     private var promptTokens by mutableIntStateOf(0)
@@ -48,8 +49,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("generation_settings", MODE_PRIVATE)
-        contextSize = prefs.getInt("context_size", 2048)
-        maxOutput = prefs.getInt("max_output", 256)
+        contextSize = prefs.getInt("context_size", 4096)
+        thinkingBudget = prefs.getInt("thinking_budget", 3277)
+        thinkingMode = prefs.getString("thinking_mode", "Auto") ?: "Auto"
         historyTurns = prefs.getInt("history_turns", 4)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
@@ -59,12 +61,30 @@ class MainActivity : ComponentActivity() {
                 ChatUi(
                     messages = chat, ready = ready, modelName = modelPath?.let { File(it).name },
                     status = status, busy = busy, contextSize = contextSize,
-                    maxOutput = maxOutput, historyTurns = historyTurns,
+                    thinkingBudget = thinkingBudget, thinkingMode = thinkingMode, historyTurns = historyTurns,
                     promptTokens = promptTokens, completionTokens = completionTokens, usedTokens = usedTokens,
                     contextNeedsReload = ready && loadedContext != contextSize,
                     pick = { picker.launch(arrayOf("*/*")) }, send = ::send,
                     onContextChange = { contextSize = it; prefs.edit().putInt("context_size", it).apply() },
-                    onOutputChange = { maxOutput = it; prefs.edit().putInt("max_output", it).apply() },
+                    onBudgetChange = {
+                        thinkingBudget = it
+                        prefs.edit().putInt("thinking_budget", it).apply()
+                        val requiredContext = when (it) {
+                            3277 -> 4096
+                            8192 -> 16384
+                            16384 -> 24576
+                            24576 -> 32768
+                            else -> contextSize
+                        }
+                        if (requiredContext > contextSize) {
+                            contextSize = requiredContext
+                            prefs.edit().putInt("context_size", requiredContext).apply()
+                        }
+                    },
+                    onThinkingModeChange = {
+                        thinkingMode = it
+                        prefs.edit().putString("thinking_mode", it).apply()
+                    },
                     onHistoryChange = { historyTurns = it; prefs.edit().putInt("history_turns", it).apply() },
                     applyContext = ::reloadWithSelectedContext
                 )
@@ -100,7 +120,7 @@ class MainActivity : ComponentActivity() {
             runCatching { NativeLlama.loadModel(path, contextSize) }.getOrDefault(false)
         }
         if (ready) loadedContext = contextSize
-        status = if (ready) "Model ready • context $loadedContext • output limit $maxOutput"
+        status = if (ready) "Model ready • context $loadedContext • thinking budget ${budgetLabel(thinkingBudget)}"
                  else "Could not load model. Confirm it is a valid GGUF."
     }
 
@@ -123,12 +143,30 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val history = chat.takeLast(historyTurns * 2).joinToString("\n") {
-                        if (it.user) "user: ${it.text}" else "assistant: ${it.text}"
+                    val recent = chat.takeLast(historyTurns * 2)
+                    val lastUserIndex = recent.indexOfLast { it.user }
+                    val prompt = buildString {
+                        append("<|im_start|>system\nYou are a helpful assistant.\n<|im_end|>\n")
+                        recent.forEachIndexed { index, message ->
+                            if (message.user) {
+                                append("<|im_start|>user\n")
+                                append(message.text)
+                                if (index == lastUserIndex) {
+                                    when (thinkingMode) {
+                                        "On" -> append(" /think")
+                                        "Off" -> append(" /no_think")
+                                    }
+                                }
+                                append("\n<|im_end|>\n")
+                            } else {
+                                append("<|im_start|>assistant\n")
+                                append(message.text)
+                                append("\n<|im_end|>\n")
+                            }
+                        }
+                        append("<|im_start|>assistant\n")
                     }
-                    val prompt = "<|im_start|>system\nYou are a helpful assistant.\n<|im_end|>\n" +
-                        history + "\n<|im_start|>assistant\n"
-                    val answer = NativeLlama.generate(prompt, maxOutput)
+                    val answer = NativeLlama.generate(prompt, thinkingBudget)
                     val stats = NativeLlama.tokenStats()
                     Triple(answer, stats.getOrElse(0) { 0 }, stats.getOrElse(1) { 0 })
                 }.getOrElse { Triple("Generation error: ${it.message}", 0, 0) }
@@ -138,7 +176,7 @@ class MainActivity : ComponentActivity() {
             completionTokens = result.third
             usedTokens = promptTokens + completionTokens
             chat.add(ChatMessage(answer.trim(), false)); busy = false
-            status = "Ready • context $loadedContext • output limit $maxOutput"
+            status = "Ready • context $loadedContext • budget ${budgetLabel(thinkingBudget)}"
         }
     }
 
@@ -151,11 +189,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ChatUi(
     messages: List<ChatMessage>, ready: Boolean, modelName: String?, status: String,
-    busy: Boolean, contextSize: Int, maxOutput: Int, historyTurns: Int,
+    busy: Boolean, contextSize: Int, thinkingBudget: Int, thinkingMode: String, historyTurns: Int,
     promptTokens: Int, completionTokens: Int, usedTokens: Int,
     contextNeedsReload: Boolean, pick: () -> Unit, send: (String) -> Unit,
-    onContextChange: (Int) -> Unit, onOutputChange: (Int) -> Unit,
-    onHistoryChange: (Int) -> Unit, applyContext: () -> Unit
+    onContextChange: (Int) -> Unit, onBudgetChange: (Int) -> Unit,
+    onThinkingModeChange: (String) -> Unit, onHistoryChange: (Int) -> Unit, applyContext: () -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
@@ -215,11 +253,13 @@ private fun ChatUi(
             title = { Text("Generation settings") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SettingDropdown("Context size", contextSize, listOf(512, 1024, 1536, 2048, 3072, 4096), onContextChange)
+                    SettingDropdown("Context size", contextSize, listOf(1024, 2048, 4096, 8192, 16384, 24576, 32768), onContextChange)
                     Text("Changing context requires reloading the model.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                    SettingDropdown("Maximum output tokens", maxOutput, listOf(64, 128, 256, 384, 512), onOutputChange)
+                    StringSettingDropdown("Thinking", thinkingMode, listOf("Auto", "On", "Off"), onThinkingModeChange)
+                    ThinkingBudgetDropdown(thinkingBudget, onBudgetChange)
+                    Text("Thinking budget limits total generated tokens (reasoning plus final answer). Actual output is also limited by remaining context. The /think and /no_think switches are designed for Qwen3 models.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                     SettingDropdown("Conversation history (turns)", historyTurns, listOf(1, 2, 4, 6, 8), onHistoryChange)
-                    Text("Higher context uses more RAM. On a 6 GB device, start at 1024–2048.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    Text("Large contexts use substantially more RAM. On a 6 GB device, start at 4096; 16K–32K may fail or make the tablet unresponsive, especially with larger models.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
             },
             confirmButton = {
@@ -275,6 +315,61 @@ private fun TokenMetric(label: String, value: Int, valueColor: Color = Color(0xF
 
 private fun formatTokens(value: Int): String =
     if (value >= 1000) String.format(java.util.Locale.US, "%.1fK", value / 1000.0) else value.toString()
+
+private fun budgetLabel(value: Int): String = when (value) {
+    3277 -> "Low (~3.3K)"
+    8192 -> "Medium (8.2K)"
+    16384 -> "High (16.4K)"
+    24576 -> "XHigh (24.6K)"
+    else -> "Unlimited"
+}
+
+@Composable
+private fun StringSettingDropdown(label: String, selected: String, options: List<String>, onSelect: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Column {
+        Text(label, style = MaterialTheme.typography.labelLarge)
+        Box {
+            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(selected)
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { value ->
+                    DropdownMenuItem(text = { Text(value) }, onClick = {
+                        onSelect(value); expanded = false
+                    })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThinkingBudgetDropdown(selected: Int, onSelect: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val choices = listOf(
+        3277 to "Low      ~3277",
+        8192 to "Medium  ~8192",
+        16384 to "High     ~16384",
+        24576 to "XHigh    ~24576",
+        -1 to "Unlimited"
+    )
+    Column {
+        Text("Thinking Budget", style = MaterialTheme.typography.labelLarge)
+        Box {
+            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(budgetLabel(selected))
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                choices.forEach { (value, label) ->
+                    DropdownMenuItem(text = { Text(label) }, onClick = {
+                        onSelect(value); expanded = false
+                    })
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun SettingDropdown(label: String, selected: Int, options: List<Int>, onSelect: (Int) -> Unit) {
