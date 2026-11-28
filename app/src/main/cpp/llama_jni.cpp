@@ -1,0 +1,80 @@
+#include <jni.h>
+#include <android/log.h>
+#include <string>
+#include <vector>
+#include <mutex>
+#include <algorithm>
+#include "llama.h"
+
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "LocalAI", __VA_ARGS__)
+static std::mutex g_mutex;
+static llama_model* g_model = nullptr;
+static llama_context* g_context = nullptr;
+static llama_sampler* g_sampler = nullptr;
+static const llama_vocab* g_vocab = nullptr;
+
+static void release_locked() {
+    if (g_sampler) { llama_sampler_free(g_sampler); g_sampler = nullptr; }
+    if (g_context) { llama_free(g_context); g_context = nullptr; }
+    if (g_model) { llama_model_free(g_model); g_model = nullptr; }
+    g_vocab = nullptr;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring path_string, jint ctx_size) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    release_locked();
+    const char* path = env->GetStringUTFChars(path_string, nullptr);
+    if (!path) return JNI_FALSE;
+    llama_model_params mp = llama_model_default_params();
+    mp.n_gpu_layers = 0;
+    g_model = llama_model_load_from_file(path, mp);
+    env->ReleaseStringUTFChars(path_string, path);
+    if (!g_model) { LOGE("Model load failed"); return JNI_FALSE; }
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = (uint32_t)std::max(512, std::min(4096, (int)ctx_size));
+    cp.n_batch = 512;
+    g_context = llama_init_from_model(g_model, cp);
+    if (!g_context) { release_locked(); return JNI_FALSE; }
+    g_vocab = llama_model_get_vocab(g_model);
+    g_sampler = llama_sampler_init_greedy();
+    return g_sampler ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring prompt_string, jint max_tokens) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_model || !g_context || !g_vocab || !g_sampler) return env->NewStringUTF("No model loaded.");
+    const char* chars = env->GetStringUTFChars(prompt_string, nullptr);
+    if (!chars) return env->NewStringUTF("");
+    std::string prompt(chars);
+    env->ReleaseStringUTFChars(prompt_string, chars);
+    int n = -llama_tokenize(g_vocab, prompt.c_str(), (int32_t)prompt.size(), nullptr, 0, true, true);
+    if (n <= 0 || n > 8192) return env->NewStringUTF("Prompt too long.");
+    std::vector<llama_token> tokens(n);
+    int count = llama_tokenize(g_vocab, prompt.c_str(), (int32_t)prompt.size(), tokens.data(), n, true, true);
+    if (count < 0) return env->NewStringUTF("Tokenization failed.");
+    tokens.resize(count);
+    llama_memory_clear(llama_get_memory(g_context), true);
+    llama_sampler_reset(g_sampler);
+    llama_batch batch = llama_batch_get_one(tokens.data(), (int32_t)tokens.size(), 0, 0);
+    if (llama_decode(g_context, batch) != 0) return env->NewStringUTF("Prompt evaluation failed; try shorter input.");
+    std::string result;
+    llama_pos pos = (llama_pos)tokens.size();
+    int limit = std::max(1, std::min(512, (int)max_tokens));
+    for (int i = 0; i < limit; ++i) {
+        llama_token tok = llama_sampler_sample(g_sampler, g_context, -1);
+        if (llama_vocab_is_eog(g_vocab, tok)) break;
+        char piece[512];
+        int bytes = llama_token_to_piece(g_vocab, tok, piece, sizeof(piece), 0, true);
+        if (bytes > 0) result.append(piece, bytes);
+        batch = llama_batch_get_one(&tok, 1, pos++, 0);
+        if (llama_decode(g_context, batch) != 0) break;
+    }
+    return env->NewStringUTF(result.c_str());
+}
+extern "C" JNIEXPORT void JNICALL
+Java_com_localai_chat_NativeLlama_releaseNative(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    release_locked();
+}
