@@ -97,6 +97,7 @@ private fun splitVisibleGeneration(raw: String): VisibleGeneration {
 class MainActivity : ComponentActivity() {
     private var modelPath by mutableStateOf<String?>(null)
     private var modelDisplayName by mutableStateOf<String?>(null)
+    private val savedModels = mutableStateListOf<Pair<String, String>>()
     private var ready by mutableStateOf(false)
     private var status by mutableStateOf("Choose a GGUF model to start.")
     private var busy by mutableStateOf(false)
@@ -175,7 +176,20 @@ class MainActivity : ComponentActivity() {
         webSearchEnabled = prefs.getBoolean("web_search_enabled", false)
         prefs.getString("projects", "")?.split("|")?.filter { it.isNotBlank() }?.forEach { projects.add(it) }
         modelDisplayName = prefs.getString("model_file_name", null)
+        val registryJson = prefs.getString("model_registry", "[]") ?: "[]"
+        runCatching {
+            val array = org.json.JSONArray(registryJson)
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                val name = item.optString("name")
+                val path = item.optString("path")
+                if (name.isNotBlank() && File(path).isFile) savedModels.add(name to path)
+            }
+        }
         val savedModelPath = prefs.getString("model_path", null)?.takeIf { File(it).isFile }
+        if (savedModelPath != null && savedModels.none { it.second == savedModelPath }) {
+            savedModels.add((modelDisplayName ?: File(savedModelPath).name) to savedModelPath)
+        }
         modelPath = savedModelPath
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
@@ -184,6 +198,7 @@ class MainActivity : ComponentActivity() {
             )) {
                 ChatUi(
                     messages = chat, ready = ready, modelName = modelDisplayName ?: modelPath?.let { File(it).name },
+                    modelOptions = savedModels.toList(), onModelSelect = ::switchModel,
                     documents = attachedDocuments, webSearchEnabled = webSearchEnabled,
                     terminalOutput = terminalOutput, terminalBusy = terminalBusy,
                     status = status, busy = busy, contextSize = contextSize,
@@ -269,7 +284,9 @@ class MainActivity : ComponentActivity() {
             busy = true; ready = false; status = "Copying model to app storage…"
             val path = withContext(Dispatchers.IO) {
                 runCatching {
-                    val target = File(filesDir, "selected-model.gguf")
+                    val modelDir = File(filesDir, "models").apply { mkdirs() }
+                    val safeName = selectedModelName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(90).ifBlank { "model.gguf" }
+                    val target = File(modelDir, "${System.currentTimeMillis()}-$safeName")
                     contentResolver.openInputStream(uri).use { input ->
                         requireNotNull(input) { "Unable to read selected file" }
                         target.outputStream().use { output -> input.copyTo(output) }
@@ -280,10 +297,38 @@ class MainActivity : ComponentActivity() {
             path.onSuccess { localPath ->
                 modelPath = localPath
                 modelDisplayName = selectedModelName
-                getSharedPreferences("generation_settings", MODE_PRIVATE)
-                    .edit().putString("model_path", localPath).putString("model_file_name", selectedModelName).apply()
+                val prefs = getSharedPreferences("generation_settings", MODE_PRIVATE)
+                savedModels.removeAll { it.second == localPath }
+                savedModels.add(0, selectedModelName to localPath)
+                modelRegistryJson().also { registry ->
+                    prefs.edit().putString("model_path", localPath).putString("model_file_name", selectedModelName)
+                        .putString("model_registry", registry).apply()
+                }
+                withContext(Dispatchers.IO) { runCatching { NativeLlama.release() } }
                 loadSelectedModel()
             }.onFailure { status = "Import failed: ${it.message}" }
+            busy = false
+        }
+    }
+
+    private fun modelRegistryJson(): String = org.json.JSONArray().apply {
+        savedModels.forEach { (name, path) ->
+            put(org.json.JSONObject().put("name", name).put("path", path))
+        }
+    }.toString()
+
+    private fun switchModel(name: String, path: String) {
+        if (busy || !File(path).isFile) return
+        lifecycleScope.launch {
+            busy = true
+            ready = false
+            status = "Switching model…"
+            withContext(Dispatchers.IO) { runCatching { NativeLlama.release() } }
+            modelPath = path
+            modelDisplayName = name
+            getSharedPreferences("generation_settings", MODE_PRIVATE).edit()
+                .putString("model_path", path).putString("model_file_name", name).apply()
+            loadSelectedModel()
             busy = false
         }
     }
@@ -618,6 +663,7 @@ private fun ChatUi(
     documents: List<AttachedDocument>, webSearchEnabled: Boolean, terminalOutput: String, terminalBusy: Boolean,
     busy: Boolean, contextSize: Int, thinkingBudget: Int, thinkingMode: String, historyTurns: Int,
     maxOutputTokens: Int, thinkingLevel: String, cpuThreads: Int, promptBatchSize: Int, microBatchSize: Int,
+    modelOptions: List<Pair<String, String>>, onModelSelect: (String, String) -> Unit,
     temperature: Float, topK: Int, topP: Float, minP: Float, repeatPenalty: Float,
     recentChats: List<Pair<String, List<ChatMessage>>>, projects: List<String>,
     promptTokens: Int, completionTokens: Int, usedTokens: Int,
@@ -697,24 +743,10 @@ private fun ChatUi(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 TextButton(onClick = { showSidebar = !showSidebar }) { Text("☰") }
-                Surface(
-                    color = Color(0xFF1B222B),
-                    shape = RoundedCornerShape(24.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF303946))
-                ) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Image(painterResource(R.drawable.app_logo), contentDescription = "Local AI", modifier = Modifier.size(28.dp))
-                        Column {
-                            Text(modelName ?: "Local AI", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text(if (ready) "On-device model" else "Choose a GGUF model", color = Color(0xFF9BA8B8), fontSize = 10.sp)
-                        }
-                        Box(Modifier.size(7.dp).then(Modifier), contentAlignment = Alignment.Center) {
-                            Surface(Modifier.fillMaxSize(), color = if (ready) Color(0xFF69C58A) else Color(0xFFE6B45C), shape = CircleShape) {}
-                        }
-                    }
-                }
+                ModelSwitcher(
+                    modelName = modelName, ready = ready, options = modelOptions,
+                    enabled = !busy, onSelect = onModelSelect, onAddModel = pick
+                )
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { showSettings = true }) { Text("Settings") }
                 OutlinedButton(onClick = pick, enabled = !busy) { Text(if (ready) "Change model" else "Select model") }
@@ -961,6 +993,52 @@ private fun ChatUi(
     }
 }
 
+
+
+@Composable
+private fun ModelSwitcher(
+    modelName: String?, ready: Boolean, options: List<Pair<String, String>>,
+    enabled: Boolean, onSelect: (String, String) -> Unit, onAddModel: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier.widthIn(max = 290.dp).clickable(enabled = enabled) { expanded = true },
+        color = Color(0xFF1B222B), shape = RoundedCornerShape(18.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF3A4655))
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            Image(painterResource(R.drawable.app_logo), contentDescription = "Local AI", modifier = Modifier.size(27.dp))
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(modelName ?: "Select a model", color = Color.White, fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(if (ready) "On-device model" else "Choose a GGUF model",
+                    color = Color(0xFF9BA8B8), fontSize = 10.sp, maxLines = 1)
+            }
+            Surface(Modifier.size(7.dp), color = if (ready) Color(0xFF69C58A) else Color(0xFFE6B45C), shape = CircleShape) {}
+            Text("⌄", color = Color(0xFFB8C5D5), fontSize = 17.sp)
+        }
+    }
+    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        options.forEach { (name, path) ->
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(name, maxLines = 1)
+                        Text(if (path == options.firstOrNull()?.second) "Recently added" else "Saved on device",
+                            color = Color.Gray, fontSize = 10.sp)
+                    }
+                },
+                onClick = { expanded = false; onSelect(name, path) },
+                leadingIcon = { if (name == modelName) Text("✓", color = Color(0xFF8DD6A8)) }
+            )
+        }
+        if (options.isNotEmpty()) HorizontalDivider()
+        DropdownMenuItem(text = { Text("+ Add / import model") },
+            onClick = { expanded = false; onAddModel() })
+    }
+}
 
 @Composable
 private fun ThinkingLevelSelector(selected: String, onSelect: (String) -> Unit) {
