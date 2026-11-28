@@ -546,7 +546,7 @@ class MainActivity : ComponentActivity() {
                     // Universal prompt: keep model-specific control tokens out of user messages.
                     // The GGUF's embedded chat template is applied by the native llama.cpp layer.
                     val systemText = buildString {
-                        append(customSystemPrompt).append("\\n\\n")
+                        append(customSystemPrompt).append("\n\n")
                         append("Follow the system instructions while answering the latest user request. Do not invent facts or sources. Do not output role labels, ChatML tokens, or private reasoning. ")
                         when (thinkingLevel) {
                             "Fast" -> append("Be concise and focus on the answer. ")
