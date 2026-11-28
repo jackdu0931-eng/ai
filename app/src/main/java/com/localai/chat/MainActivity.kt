@@ -499,8 +499,8 @@ class MainActivity : ComponentActivity() {
     private fun shouldUseWebSearch(query: String): Boolean {
         val q = query.trim().lowercase()
         if (q.isBlank()) return false
-        val explicitLookup = Regex("""\\b(search|look up|find sources|browse|research|verify|fact.?check)\\b""")
-        val freshness = Regex("""\\b(latest|current|currently|today|tonight|this week|this month|recent|news|price|weather|forecast|exchange rate|202[5-9])\\b""")
+        val explicitLookup = Regex("""\b(search|look up|find sources|browse|research|verify|fact.?check)\b""")
+        val freshness = Regex("""\b(latest|current|currently|today|tonight|this week|this month|recent|news|price|weather|forecast|exchange rate|202[5-9])\b""")
         return explicitLookup.containsMatchIn(q) || freshness.containsMatchIn(q)
     }
 
