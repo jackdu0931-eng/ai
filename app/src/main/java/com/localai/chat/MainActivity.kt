@@ -1,6 +1,17 @@
 package com.localai.chat
 
 import android.net.Uri
+import android.graphics.Color as AndroidColor
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColor
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB
 import android.os.Bundle
 import android.provider.OpenableColumns
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
@@ -134,6 +145,18 @@ class MainActivity : ComponentActivity() {
     private val documentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importDocument(uri)
     }
+    private var pendingPdfBytes: ByteArray? = null
+    private val pdfCreator = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        val bytes = pendingPdfBytes
+        pendingPdfBytes = null
+        if (uri != null && bytes != null) {
+            runCatching {
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    ?: error("Unable to open the selected destination.")
+            }.onSuccess { Toast.makeText(this, "PDF saved successfully", Toast.LENGTH_LONG).show() }
+             .onFailure { Toast.makeText(this, "PDF save failed: ${it.message}", Toast.LENGTH_LONG).show() }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -180,7 +203,7 @@ class MainActivity : ComponentActivity() {
                     removeDocument = { name -> attachedDocuments.removeAll { it.name == name } },
                     onWebSearchChange = { enabled -> webSearchEnabled = enabled; prefs.edit().putBoolean("web_search_enabled", enabled).apply() },
                     runTerminal = ::runTerminalCommand,
-                    send = ::send, stop = ::stopGeneration,
+                    send = ::send, stop = ::stopGeneration, exportPdf = ::exportPdf,
                     onContextChange = { contextSize = it; prefs.edit().putInt("context_size", it).apply() },
                     onBudgetChange = {
                         thinkingBudget = it
@@ -559,6 +582,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+
+    private fun exportPdf(markdown: String) {
+        if (markdown.isBlank()) return
+        lifecycleScope.launch {
+            status = "Preparing styled PDF…"
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    PDFBoxResourceLoader.init(applicationContext)
+                    val file = File(cacheDir, "local-ai-export.pdf")
+                    StyledPdfWriter.write(markdown, file)
+                    file.readBytes()
+                }
+            }
+            result.onSuccess { bytes ->
+                pendingPdfBytes = bytes
+                pdfCreator.launch("LocalAI-Document.pdf")
+                status = "Choose where to save your PDF."
+            }.onFailure {
+                status = "PDF export failed: ${it.message}"
+                Toast.makeText(this@MainActivity, status, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun stopGeneration() {
         if (!busy) return
         status = "Stopping generation…"
@@ -581,7 +628,7 @@ private fun ChatUi(
     recentChats: List<Pair<String, List<ChatMessage>>>, projects: List<String>,
     promptTokens: Int, completionTokens: Int, usedTokens: Int,
     liveOutput: String, liveThinkingSummary: String, streamingTokens: Int, tokensPerSecond: Int,
-    contextNeedsReload: Boolean, pick: () -> Unit, pickDocument: () -> Unit,
+    contextNeedsReload: Boolean, pick: () -> Unit, pickDocument: () -> Unit, exportPdf: (String) -> Unit,
     removeDocument: (String) -> Unit, onWebSearchChange: (Boolean) -> Unit,
     runTerminal: (String) -> Unit, send: (String) -> Unit, stop: () -> Unit,
     onContextChange: (Int) -> Unit, onBudgetChange: (Int) -> Unit,
@@ -1073,6 +1120,169 @@ private fun SettingDropdown(label: String, selected: Int, options: List<Int>, on
                     })
                 }
             }
+        }
+    }
+}
+
+
+
+/**
+ * Offline, lightweight Markdown-to-PDF renderer. It creates a styled academic document
+ * with coloured headings, callout panels, code blocks, bullets, simple tables and page numbers.
+ * PDFBox's built-in fonts are WinAnsi, so unsupported Unicode glyphs are safely substituted.
+ */
+private object StyledPdfWriter {
+    private val navy = PDColor(floatArrayOf(0.10f, 0.22f, 0.38f), PDDeviceRGB.INSTANCE)
+    private val blue = PDColor(floatArrayOf(0.16f, 0.39f, 0.66f), PDDeviceRGB.INSTANCE)
+    private val paleBlue = PDColor(floatArrayOf(0.91f, 0.95f, 0.99f), PDDeviceRGB.INSTANCE)
+    private val paleGray = PDColor(floatArrayOf(0.95f, 0.96f, 0.97f), PDDeviceRGB.INSTANCE)
+    private val ink = PDColor(floatArrayOf(0.13f, 0.17f, 0.22f), PDDeviceRGB.INSTANCE)
+    private val muted = PDColor(floatArrayOf(0.40f, 0.45f, 0.52f), PDDeviceRGB.INSTANCE)
+
+    fun write(markdown: String, file: File) {
+        PDDocument().use { doc ->
+            val pageSize = PDRectangle.A4
+            var page = PDPage(pageSize)
+            doc.addPage(page)
+            var stream = PDPageContentStream(doc, page)
+            var y = pageSize.height - 54f
+            val left = 52f
+            val right = pageSize.width - 52f
+            val width = right - left
+            var pageNo = 1
+            var inCode = false
+            var codeLines = mutableListOf<String>()
+            var titleDrawn = false
+
+            fun footer() {
+                stream.setStrokingColor(0.84f, 0.87f, 0.90f)
+                stream.moveTo(left, 34f); stream.lineTo(right, 34f); stream.stroke()
+                stream.beginText(); stream.setFont(PDType1Font.HELVETICA, 8f)
+                stream.setNonStrokingColor(muted); stream.newLineAtOffset(left, 21f)
+                stream.showText("LOCAL AI  •  GENERATED DOCUMENT")
+                stream.endText()
+                stream.beginText(); stream.setFont(PDType1Font.HELVETICA, 8f)
+                stream.setNonStrokingColor(muted); stream.newLineAtOffset(right - 35f, 21f)
+                stream.showText("Page $pageNo"); stream.endText()
+            }
+            fun newPage() {
+                footer(); stream.close()
+                page = PDPage(pageSize); doc.addPage(page); pageNo++
+                stream = PDPageContentStream(doc, page)
+                y = pageSize.height - 54f
+            }
+            fun ensure(height: Float) { if (y - height < 58f) newPage() }
+            fun safe(raw: String): String = raw
+                .replace("•", "-").replace("—", "-").replace("–", "-")
+                .replace("“", "\"").replace("”", "\"").replace("’", "'").replace("‘", "'")
+                .replace("→", "->").replace("←", "<-").replace("≥", ">=").replace("≤", "<=")
+                .replace("×", "x").replace("÷", "/").replace("…", "...")
+                .filter { it == '\n' || it == '\t' || it.code in 32..255 }
+            fun wrap(raw: String, font: PDType1Font, size: Float, maxWidth: Float): List<String> {
+                val words = safe(raw).trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                if (words.isEmpty()) return listOf("")
+                val lines = mutableListOf<String>(); var line = ""
+                for (word in words) {
+                    val candidate = if (line.isEmpty()) word else "$line $word"
+                    val w = runCatching { font.getStringWidth(candidate) / 1000f * size }.getOrDefault(maxWidth + 1)
+                    if (w > maxWidth && line.isNotEmpty()) { lines.add(line); line = word } else line = candidate
+                }
+                if (line.isNotEmpty()) lines.add(line)
+                return lines
+            }
+            fun drawLine(text: String, font: PDType1Font, size: Float, color: PDColor, x: Float = left, maxWidth: Float = width, indent: Float = 0f) {
+                val lines = wrap(text, font, size, maxWidth - indent)
+                for (line in lines) {
+                    ensure(size + 7f)
+                    stream.beginText(); stream.setFont(font, size); stream.setNonStrokingColor(color)
+                    stream.newLineAtOffset(x + indent, y); stream.showText(line); stream.endText()
+                    y -= size + 5f
+                }
+            }
+            fun panel(text: String, quote: Boolean) {
+                val lines = wrap(text, PDType1Font.HELVETICA, 9.5f, width - 34f)
+                val h = lines.size * 14f + 18f
+                ensure(h + 8f)
+                stream.setNonStrokingColor(if (quote) paleBlue else paleGray)
+                stream.addRect(left, y - h + 5f, width, h); stream.fill()
+                stream.setNonStrokingColor(if (quote) blue else muted)
+                stream.addRect(left, y - h + 5f, 3f, h); stream.fill()
+                y -= 8f
+                lines.forEach { line ->
+                    stream.beginText(); stream.setFont(PDType1Font.HELVETICA, 9.5f)
+                    stream.setNonStrokingColor(ink); stream.newLineAtOffset(left + 15f, y)
+                    stream.showText(line); stream.endText(); y -= 14f
+                }
+                y -= 12f
+            }
+            fun drawCode() {
+                if (codeLines.isEmpty()) return
+                val rows = codeLines.flatMap { wrap(it, PDType1Font.COURIER, 8f, width - 24f) }
+                val h = rows.size * 11f + 16f
+                ensure(minOf(h, 220f) + 8f)
+                stream.setNonStrokingColor(paleGray); stream.addRect(left, y - h + 5f, width, h); stream.fill()
+                y -= 8f
+                rows.forEach { line ->
+                    if (y < 58f) newPage()
+                    stream.beginText(); stream.setFont(PDType1Font.COURIER, 8f)
+                    stream.setNonStrokingColor(ink); stream.newLineAtOffset(left + 12f, y)
+                    stream.showText(line.take(110)); stream.endText(); y -= 11f
+                }
+                y -= 12f
+                codeLines.clear()
+            }
+
+            // Cover banner and document title.
+            val firstHeading = markdown.lineSequence().firstOrNull { it.trim().startsWith("# ") }?.removePrefix("# ")?.trim()
+            stream.setNonStrokingColor(navy); stream.addRect(0f, pageSize.height - 145f, pageSize.width, 145f); stream.fill()
+            stream.beginText(); stream.setFont(PDType1Font.HELVETICA_BOLD, 9f)
+            stream.setNonStrokingColor(PDColor(floatArrayOf(0.72f, 0.83f, 0.94f), PDDeviceRGB.INSTANCE))
+            stream.newLineAtOffset(left, pageSize.height - 48f); stream.showText("LOCAL AI  |  DOCUMENT"); stream.endText()
+            val heading = safe(firstHeading ?: "Generated document")
+            val titleLines = wrap(heading, PDType1Font.HELVETICA_BOLD, 22f, width)
+            var titleY = pageSize.height - 88f
+            titleLines.take(2).forEach { line ->
+                stream.beginText(); stream.setFont(PDType1Font.HELVETICA_BOLD, 22f)
+                stream.setNonStrokingColor(PDColor(floatArrayOf(1f, 1f, 1f), PDDeviceRGB.INSTANCE))
+                stream.newLineAtOffset(left, titleY); stream.showText(line); stream.endText(); titleY -= 27f
+            }
+            y = pageSize.height - 174f
+            titleDrawn = true
+
+            markdown.lineSequence().forEach { original ->
+                val line = original.trimEnd()
+                if (line.trim().startsWith("```")) {
+                    if (inCode) { inCode = false; drawCode() } else { inCode = true; codeLines.clear() }
+                    return@forEach
+                }
+                if (inCode) { codeLines.add(line); return@forEach }
+                val t = line.trim()
+                when {
+                    t.isBlank() -> y -= 5f
+                    t.startsWith("# ") -> { /* represented in the cover banner */ }
+                    t.startsWith("## ") -> {
+                        ensure(34f); y -= 7f
+                        drawLine(safe(t.removePrefix("## ").replace("**", "")), PDType1Font.HELVETICA_BOLD, 15f, navy)
+                        stream.setStrokingColor(blue); stream.setLineWidth(1.2f)
+                        stream.moveTo(left, y + 2f); stream.lineTo(left + width * 0.32f, y + 2f); stream.stroke()
+                        y -= 8f
+                    }
+                    t.startsWith("### ") -> { y -= 4f; drawLine(safe(t.removePrefix("### ").replace("**", "")), PDType1Font.HELVETICA_BOLD, 11.5f, blue) }
+                    t.startsWith("> ") -> panel(t.removePrefix("> ").replace("**", ""), true)
+                    t.startsWith("|") -> {
+                        val cells = t.trim('|').split("|").map { it.trim() }
+                        if (cells.all { it.matches(Regex("[: -]+")) }) return@forEach
+                        panel(cells.joinToString("   |   "), false)
+                    }
+                    t.matches(Regex("^[-*+]\\s+.*")) -> drawLine("-  " + t.drop(2).replace("**", ""), PDType1Font.HELVETICA, 9.5f, ink, indent = 10f)
+                    t.matches(Regex("^\\d+[.)]\\s+.*")) -> drawLine(t.replace(Regex("^\\d+[.)]"), "•").replace("**", ""), PDType1Font.HELVETICA, 9.5f, ink, indent = 8f)
+                    t.startsWith("---") || t.startsWith("***") -> { ensure(12f); stream.setStrokingColor(0.82f, 0.86f, 0.90f); stream.moveTo(left, y); stream.lineTo(right, y); stream.stroke(); y -= 12f }
+                    else -> drawLine(t.replace(Regex("\\*\\*(.*?)\\*\\*"), "$1").replace("*", ""), PDType1Font.HELVETICA, 9.5f, ink)
+                }
+            }
+            if (inCode) drawCode()
+            footer(); stream.close()
+            doc.save(file)
         }
     }
 }
