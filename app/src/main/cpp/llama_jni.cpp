@@ -217,6 +217,11 @@ Java_com_localai_chat_NativeLlama_cancelNative(JNIEnv*, jobject) {
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_localai_chat_NativeLlama_resetCancelNative(JNIEnv*, jobject) {
+    g_cancel_requested.store(false, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_localai_chat_NativeLlama_releaseNative(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lock(g_mutex);
     release_locked();
