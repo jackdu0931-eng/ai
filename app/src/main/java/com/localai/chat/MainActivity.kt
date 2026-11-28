@@ -446,11 +446,9 @@ class MainActivity : ComponentActivity() {
                     val webContext = if (webForPrompt) runCatching { searchWeb(q) }.getOrElse { "Web search failed: ${it.message}" } else ""
                     val systemText = buildString {
                         append("You are a helpful, precise assistant. Answer the user's actual request directly. ")
-                        append("Write polished, well-organized Markdown in a clean Jan-like presentation. Use a clear visual hierarchy: a short direct opening, descriptive level-2 headings when the answer has sections, concise paragraphs, and properly nested numbered or bulleted lists. ")
-                        append("When a section heading is useful, prefix it with one relevant emoji/icon (for example: 📁 for files, 🧭 for steps, 💡 for concepts, ⚙️ for settings, 💻 for code, ✅ for checks, ⚠️ for warnings). Choose icons semantically; do not decorate every paragraph or use icons excessively. Use headings such as '## 📁 How to open it' and '## 🎯 Quick verification'. ")
-                        append("For procedures, use a numbered step-by-step sequence. Put paths, commands, and code in separate fenced code blocks with the correct language label; keep each block focused and easy to copy. Follow code with a short explanation of what it does and how to run it. Use tables only when they genuinely improve comparison. ")
-                        append("Never print formatting instructions, raw XML tags, or unnecessary decorative syntax. Avoid repetitive introductions, filler, huge unbroken paragraphs, duplicated headings, and unrelated commentary. Keep simple answers simple; do not force headings onto one-line replies. ")
-                        append("For programming and code requests: identify the exact task; provide a clean, logically structured, runnable solution with required imports and sensible names; use fenced code blocks with the correct language; include comments only where useful; explain setup and execution briefly after the code; state assumptions and limitations instead of inventing APIs or data. Do not bury the code under a long generic introduction. ")
+                        append("Answer directly and accurately. Use clean Markdown: a short opening, descriptive headings only for multi-part answers, concise paragraphs, and properly nested lists. Add one relevant emoji to useful section headings, not every paragraph. ")
+                        append("For steps, use numbered instructions. Put commands, paths, and code in focused, language-labelled fenced blocks that are easy to copy. For code tasks, provide runnable, logically structured code with required imports, sensible names, useful comments, and brief run instructions; state assumptions instead of inventing APIs. ")
+                        append("Keep simple replies short. Avoid filler, repeated headings, raw formatting tags, and decorative clutter. Never reveal private chain-of-thought. ")
                         append("Never reveal private chain-of-thought or hidden scratchpad text. ")
                         when (thinkingLevel) {
                             "Fast" -> append("Use minimal reasoning and answer concisely. ")
@@ -652,22 +650,39 @@ private fun ChatUi(
                 }
             }
             Column(Modifier.weight(1f).fillMaxHeight().padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 TextButton(onClick = { showSidebar = !showSidebar }) { Text("☰") }
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Image(painterResource(R.drawable.app_logo), contentDescription = "App logo", modifier = Modifier.size(38.dp))
+                Surface(
+                    color = Color(0xFF1B222B),
+                    shape = RoundedCornerShape(24.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF303946))
+                ) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Image(painterResource(R.drawable.app_logo), contentDescription = "Local AI", modifier = Modifier.size(28.dp))
                         Column {
-                            Text("Local AI", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                            Text(modelName ?: "On-device GGUF chat", color = Color(0xFF9BA8B8), fontSize = 12.sp)
+                            Text(modelName ?: "Local AI", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text(if (ready) "On-device model" else "Choose a GGUF model", color = Color(0xFF9BA8B8), fontSize = 10.sp)
+                        }
+                        Box(Modifier.size(7.dp).then(Modifier), contentAlignment = Alignment.Center) {
+                            Surface(Modifier.fillMaxSize(), color = if (ready) Color(0xFF69C58A) else Color(0xFFE6B45C), shape = CircleShape) {}
                         }
                     }
                 }
-
+                Spacer(Modifier.weight(1f))
                 TextButton(onClick = { showSettings = true }) { Text("Settings") }
-                OutlinedButton(onClick = pick, enabled = !busy) { Text(if (ready) "Change model" else "Select GGUF") }
+                OutlinedButton(onClick = pick, enabled = !busy) { Text(if (ready) "Change model" else "Select model") }
             }
-            Text(status, color = Color(0xFF9CC7FF), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(status, color = Color(0xFF9CC7FF), fontSize = 11.sp, maxLines = 1)
+                Spacer(Modifier.weight(1f))
+                if (busy && streamingTokens > 0) Text("$tokensPerSecond tok/s", color = Color(0xFF8DD6A8), fontSize = 11.sp)
+            }
             if (ready) TokenUsagePanel(promptTokens, completionTokens, usedTokens, contextSize)
             Spacer(Modifier.height(10.dp))
             if (messages.isEmpty()) {
@@ -939,6 +954,7 @@ private fun FloatSetting(label: String, value: Float, min: Float, max: Float, st
 
 @Composable
 private fun TokenUsagePanel(prompt: Int, completion: Int, used: Int, total: Int) {
+    var expanded by remember { mutableStateOf(false) }
     val available = (total - used).coerceAtLeast(0)
     val fraction = if (total > 0) (used.toFloat() / total).coerceIn(0f, 1f) else 0f
     Surface(
@@ -948,22 +964,28 @@ private fun TokenUsagePanel(prompt: Int, completion: Int, used: Int, total: Int)
         border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF303946))
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Context window", color = Color(0xFFE8EDF4), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Context", color = Color(0xFFE8EDF4), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Text("${formatTokens(used)} / ${formatTokens(total)}", color = Color(0xFFB8C5D5), fontSize = 12.sp)
+                Text(if (expanded) "  Hide ▲" else "  Details ▼", color = Color(0xFF9CC7FF), fontSize = 10.sp)
             }
-            Box(Modifier.fillMaxWidth().height(7.dp).then(Modifier), contentAlignment = Alignment.CenterStart) {
-                Surface(Modifier.fillMaxSize(), color = Color(0xFF303946), shape = CircleShape) {}
-                Surface(Modifier.fillMaxWidth(fraction).height(7.dp), color = Color(0xFFE8795E), shape = CircleShape) {}
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TokenMetric("Prompt", prompt)
-                TokenMetric("Completion", completion)
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TokenMetric("Used", used)
-                TokenMetric("Available", available, Color(0xFF8DD6A8))
-                TokenMetric("Total", total)
+            if (expanded) {
+                Box(Modifier.fillMaxWidth().height(6.dp), contentAlignment = Alignment.CenterStart) {
+                    Surface(Modifier.fillMaxSize(), color = Color(0xFF303946), shape = CircleShape) {}
+                    Surface(Modifier.fillMaxWidth(fraction).height(6.dp), color = Color(0xFFE8795E), shape = CircleShape) {}
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TokenMetric("Prompt", prompt)
+                    TokenMetric("Completion", completion)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TokenMetric("Used", used)
+                    TokenMetric("Available", available, Color(0xFF8DD6A8))
+                    TokenMetric("Total", total)
+                }
             }
         }
     }
