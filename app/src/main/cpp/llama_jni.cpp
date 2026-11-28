@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <thread>
+#include <chrono>
 #include "llama.h"
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "LocalAI", __VA_ARGS__)
@@ -124,7 +125,10 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jobjectAr
     jmethodID on_token = listener_class ? env->GetMethodID(listener_class, "onToken", "(Ljava/lang/String;)V") : nullptr;
     jmethodID on_progress = listener_class ? env->GetMethodID(listener_class, "onProgress", "(Ljava/lang/String;)V") : nullptr;
 
-    // Evaluate the prompt in smaller batches so long prompts do not appear frozen.
+    // Measure prompt processing separately from token generation.
+    const auto prefill_started = std::chrono::steady_clock::now();
+    // Larger prompt batches reduce dispatch overhead; llama.cpp internally splits
+    // them into the configured micro-batches to bound working memory.
     const int prompt_chunk_size = g_prompt_batch_size;
     for (int offset = 0; offset < (int)tokens.size(); offset += prompt_chunk_size) {
         if (g_cancel_requested.load(std::memory_order_relaxed)) {
@@ -137,13 +141,18 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jobjectAr
             return env->NewStringUTF("Prompt evaluation failed; try shorter input or a smaller context.");
         }
         if (on_progress) {
-            std::string progress = "Evaluating prompt: " + std::to_string(std::min(offset + chunk_count, (int)tokens.size())) + "/" + std::to_string(tokens.size()) + " tokens";
+            const int done = std::min(offset + chunk_count, (int)tokens.size());
+            const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - prefill_started).count();
+            const int rate = elapsed > 0.0 ? (int)(done / elapsed) : 0;
+            std::string progress = "Prompt prefill: " + std::to_string(done) + "/" +
+                std::to_string(tokens.size()) + " tokens • " + std::to_string(rate) + " tok/s";
             jstring message = env->NewStringUTF(progress.c_str());
             env->CallVoidMethod(listener, on_progress, message);
             env->DeleteLocalRef(message);
             if (env->ExceptionCheck()) env->ExceptionClear();
         }
     }
+    const auto generation_started = std::chrono::steady_clock::now();
     std::string result;
     const int available_tokens = std::max(0, g_context_capacity - g_prompt_tokens);
     const int requested_tokens = (int)max_tokens <= 0 ? available_tokens : (int)max_tokens;
@@ -171,6 +180,16 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jobjectAr
     }
     if (g_cancel_requested.load(std::memory_order_relaxed)) {
         result += "\n\n[Generation stopped]";
+    }
+    if (on_progress) {
+        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - generation_started).count();
+        const int rate = elapsed > 0.0 ? (int)(g_completion_tokens / elapsed) : 0;
+        std::string progress = "Generation complete: " + std::to_string(g_completion_tokens) +
+            " tokens • " + std::to_string(rate) + " tok/s";
+        jstring message = env->NewStringUTF(progress.c_str());
+        env->CallVoidMethod(listener, on_progress, message);
+        env->DeleteLocalRef(message);
+        if (env->ExceptionCheck()) env->ExceptionClear();
     }
     return env->NewStringUTF(result.c_str());
 }
