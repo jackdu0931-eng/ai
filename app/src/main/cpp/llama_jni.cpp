@@ -58,7 +58,7 @@ Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring 
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring prompt_string, jint max_tokens) {
+Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring prompt_string, jint max_tokens, jobject listener) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_model || !g_context || !g_vocab || !g_sampler) return env->NewStringUTF("No model loaded.");
     const char* chars = env->GetStringUTFChars(prompt_string, nullptr);
@@ -82,6 +82,8 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
         if (g_cancel_requested.load(std::memory_order_relaxed)) return env->NewStringUTF("Generation stopped while evaluating the prompt.");
         return env->NewStringUTF("Prompt evaluation failed; try shorter input.");
     }
+    jclass listener_class = env->GetObjectClass(listener);
+    jmethodID on_token = listener_class ? env->GetMethodID(listener_class, "onToken", "(Ljava/lang/String;)V") : nullptr;
     std::string result;
     const int available_tokens = std::max(0, g_context_capacity - g_prompt_tokens);
     const int requested_tokens = (int)max_tokens <= 0 ? available_tokens : (int)max_tokens;
@@ -91,7 +93,15 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
         if (llama_vocab_is_eog(g_vocab, tok)) break;
         char piece[512];
         int bytes = llama_token_to_piece(g_vocab, tok, piece, sizeof(piece), 0, true);
-        if (bytes > 0) result.append(piece, bytes);
+        if (bytes > 0) {
+            result.append(piece, bytes);
+            if (on_token) {
+                jstring chunk = env->NewStringUTF(std::string(piece, bytes).c_str());
+                env->CallVoidMethod(listener, on_token, chunk);
+                env->DeleteLocalRef(chunk);
+                if (env->ExceptionCheck()) { env->ExceptionClear(); }
+            }
+        }
         g_completion_tokens++;
         // Do not decode beyond the configured context window after the final allowed token.
         if (i + 1 < limit) {
