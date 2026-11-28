@@ -79,6 +79,7 @@ class MainActivity : ComponentActivity() {
         topP = prefs.getFloat("top_p", 0.9f)
         minP = prefs.getFloat("min_p", 0.05f)
         repeatPenalty = prefs.getFloat("repeat_penalty", 1.1f)
+        prefs.getString("projects", "")?.split("|")?.filter { it.isNotBlank() }?.forEach { projects.add(it) }
         val savedModelPath = prefs.getString("model_path", null)?.takeIf { File(it).isFile }
         modelPath = savedModelPath
         setContent {
@@ -107,6 +108,24 @@ class MainActivity : ComponentActivity() {
                         prefs.edit().putString("thinking_mode", it).apply()
                     },
                     onHistoryChange = { historyTurns = it; prefs.edit().putInt("history_turns", it).apply() },
+                    onNewChat = {
+                        if (chat.isNotEmpty()) recentChats.add(0, (chat.firstOrNull { it.user }?.text?.take(32) ?: "Chat") to chat.toList())
+                        chat.clear()
+                    },
+                    onOpenChat = { index ->
+                        if (index in recentChats.indices) {
+                            val selected = recentChats.removeAt(index)
+                            if (chat.isNotEmpty()) recentChats.add(0, (chat.firstOrNull { it.user }?.text?.take(32) ?: "Chat") to chat.toList())
+                            chat.clear()
+                            chat.addAll(selected.second)
+                        }
+                    },
+                    onNewProject = { name ->
+                        if (name.isNotBlank()) {
+                            projects.add(name)
+                            prefs.edit().putString("projects", projects.joinToString("|")).apply()
+                        }
+                    },
                     onAdvancedSettingsChange = { maxOut, threads, batch, micro, temp, k, p, mp, penalty ->
                         maxOutputTokens = maxOut
                         cpuThreads = threads
