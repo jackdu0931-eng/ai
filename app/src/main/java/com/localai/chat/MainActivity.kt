@@ -53,16 +53,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("generation_settings", MODE_PRIVATE)
         thinkingBudget = prefs.getInt("thinking_budget", 3277)
-        val savedContext = prefs.getInt("context_size", 8192)
-        val minimumContext = when (thinkingBudget) {
-            3277 -> 8192
-            8192 -> 16384
-            16384 -> 24576
-            24576 -> 32768
-            else -> 8192
-        }
-        contextSize = maxOf(savedContext, minimumContext)
-        if (contextSize != savedContext) prefs.edit().putInt("context_size", contextSize).apply()
+        val savedContext = prefs.getInt("context_size", 4096)
+        contextSize = savedContext
         thinkingMode = prefs.getString("thinking_mode", "Auto") ?: "Auto"
         historyTurns = prefs.getInt("history_turns", 4)
         val savedModelPath = prefs.getString("model_path", null)?.takeIf { File(it).isFile }
@@ -84,17 +76,6 @@ class MainActivity : ComponentActivity() {
                     onBudgetChange = {
                         thinkingBudget = it
                         prefs.edit().putInt("thinking_budget", it).apply()
-                        val requiredContext = when (it) {
-                            3277 -> 8192
-                            8192 -> 16384
-                            16384 -> 24576
-                            24576 -> 32768
-                            else -> contextSize
-                        }
-                        if (requiredContext > contextSize) {
-                            contextSize = requiredContext
-                            prefs.edit().putInt("context_size", requiredContext).apply()
-                        }
                     },
                     onThinkingModeChange = {
                         thinkingMode = it
@@ -287,7 +268,7 @@ private fun ChatUi(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                                 Text(
-                                    if (streamingTokens == 0) "Evaluating prompt • waiting for first token…"
+                                    if (streamingTokens == 0) status
                                     else "Generating • $streamingTokens tokens • $tokensPerSecond tokens/sec",
                                     color = Color(0xFF9CC7FF), fontSize = 12.sp
                                 )
