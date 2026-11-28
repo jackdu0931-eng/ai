@@ -36,6 +36,9 @@ class MainActivity : ComponentActivity() {
     private var maxOutput by mutableIntStateOf(256)
     private var historyTurns by mutableIntStateOf(4)
     private var loadedContext by mutableIntStateOf(0)
+    private var promptTokens by mutableIntStateOf(0)
+    private var completionTokens by mutableIntStateOf(0)
+    private var usedTokens by mutableIntStateOf(0)
     private val chat = mutableStateListOf<ChatMessage>()
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -57,6 +60,7 @@ class MainActivity : ComponentActivity() {
                     messages = chat, ready = ready, modelName = modelPath?.let { File(it).name },
                     status = status, busy = busy, contextSize = contextSize,
                     maxOutput = maxOutput, historyTurns = historyTurns,
+                    promptTokens = promptTokens, completionTokens = completionTokens, usedTokens = usedTokens,
                     contextNeedsReload = ready && loadedContext != contextSize,
                     pick = { picker.launch(arrayOf("*/*")) }, send = ::send,
                     onContextChange = { contextSize = it; prefs.edit().putInt("context_size", it).apply() },
@@ -117,16 +121,22 @@ class MainActivity : ComponentActivity() {
         if (!ready) { status = "Load a GGUF model first."; return }
         chat.add(ChatMessage(q, true)); busy = true; status = "Generating…"
         lifecycleScope.launch {
-            val answer = withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val history = chat.takeLast(historyTurns * 2).joinToString("\n") {
                         if (it.user) "user: ${it.text}" else "assistant: ${it.text}"
                     }
                     val prompt = "<|im_start|>system\nYou are a helpful assistant.\n<|im_end|>\n" +
                         history + "\n<|im_start|>assistant\n"
-                    NativeLlama.generate(prompt, maxOutput)
-                }.getOrElse { "Generation error: ${it.message}" }
+                    val answer = NativeLlama.generate(prompt, maxOutput)
+                    val stats = NativeLlama.tokenStats()
+                    Triple(answer, stats.getOrElse(0) { 0 }, stats.getOrElse(1) { 0 })
+                }.getOrElse { Triple("Generation error: ${it.message}", 0, 0) }
             }
+            val answer = result.first
+            promptTokens = result.second
+            completionTokens = result.third
+            usedTokens = promptTokens + completionTokens
             chat.add(ChatMessage(answer.trim(), false)); busy = false
             status = "Ready • context $loadedContext • output limit $maxOutput"
         }
@@ -142,6 +152,7 @@ class MainActivity : ComponentActivity() {
 private fun ChatUi(
     messages: List<ChatMessage>, ready: Boolean, modelName: String?, status: String,
     busy: Boolean, contextSize: Int, maxOutput: Int, historyTurns: Int,
+    promptTokens: Int, completionTokens: Int, usedTokens: Int,
     contextNeedsReload: Boolean, pick: () -> Unit, send: (String) -> Unit,
     onContextChange: (Int) -> Unit, onOutputChange: (Int) -> Unit,
     onHistoryChange: (Int) -> Unit, applyContext: () -> Unit
@@ -161,6 +172,7 @@ private fun ChatUi(
                 OutlinedButton(onClick = pick, enabled = !busy) { Text(if (ready) "Change model" else "Select GGUF") }
             }
             Text(status, color = Color(0xFF9CC7FF), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            if (ready) TokenUsagePanel(promptTokens, completionTokens, usedTokens, contextSize)
             Spacer(Modifier.height(10.dp))
             if (messages.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -219,6 +231,50 @@ private fun ChatUi(
         )
     }
 }
+
+
+@Composable
+private fun TokenUsagePanel(prompt: Int, completion: Int, used: Int, total: Int) {
+    val available = (total - used).coerceAtLeast(0)
+    val fraction = if (total > 0) (used.toFloat() / total).coerceIn(0f, 1f) else 0f
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = Color(0xFF171D25),
+        shape = RoundedCornerShape(14.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF303946))
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Context window", color = Color(0xFFE8EDF4), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("${formatTokens(used)} / ${formatTokens(total)}", color = Color(0xFFB8C5D5), fontSize = 12.sp)
+            }
+            Box(Modifier.fillMaxWidth().height(7.dp).then(Modifier), contentAlignment = Alignment.CenterStart) {
+                Surface(Modifier.fillMaxSize(), color = Color(0xFF303946), shape = CircleShape) {}
+                Surface(Modifier.fillMaxWidth(fraction).height(7.dp), color = Color(0xFFE8795E), shape = CircleShape) {}
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TokenMetric("Prompt", prompt)
+                TokenMetric("Completion", completion)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TokenMetric("Used", used)
+                TokenMetric("Available", available, Color(0xFF8DD6A8))
+                TokenMetric("Total", total)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TokenMetric(label: String, value: Int, valueColor: Color = Color(0xFFE8EDF4)) {
+    Column {
+        Text(label, color = Color(0xFF8996A7), fontSize = 10.sp)
+        Text(formatTokens(value), color = valueColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+private fun formatTokens(value: Int): String =
+    if (value >= 1000) String.format(java.util.Locale.US, "%.1fK", value / 1000.0) else value.toString()
 
 @Composable
 private fun SettingDropdown(label: String, selected: Int, options: List<Int>, onSelect: (Int) -> Unit) {
