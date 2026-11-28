@@ -527,6 +527,11 @@ class MainActivity : ComponentActivity() {
             usedTokens = promptTokens + completionTokens
             if (answer.isNotBlank() || parsed.summary.isNotBlank()) {
                 chat.add(ChatMessage(answer.trim(), false, parsed.summary.trim()))
+            } else if (hitContextLimit || hitOutputLimit || decoderError) {
+                chat.add(ChatMessage(
+                    "I ran out of generation capacity before producing a complete answer. Increase the context size and/or maximum output tokens, then try again.",
+                    false
+                ))
             }
             liveOutput = ""
             liveThinkingSummary = ""
