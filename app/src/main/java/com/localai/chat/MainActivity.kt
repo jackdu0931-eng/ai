@@ -832,6 +832,7 @@ private fun ChatUi(
                                         factory = { context ->
                                             TextView(context).apply {
                                                 setTextColor(android.graphics.Color.rgb(232, 237, 244))
+                                                setTextIsSelectable(true)
                                                 textSize = 14f
                                                 setLineSpacing(4f, 1.08f)
                                                 setPadding(0, 0, 0, 0)
