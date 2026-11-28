@@ -463,8 +463,20 @@ class MainActivity : ComponentActivity() {
                 runCatching {
                     val recent = chat.takeLast(historyTurns * 2)
                     val webContext = if (webForPrompt) runCatching { searchWeb(q) }.getOrElse { "Web search failed: ${it.message}" } else ""
+                    val activeModelName = (modelDisplayName ?: modelPath ?: "").lowercase()
+                    val isQwenCoder = activeModelName.contains("qwen") &&
+                        (activeModelName.contains("coder") || activeModelName.contains("code"))
                     val systemText = buildString {
                         append("You are a helpful, precise assistant. Answer the user's actual request directly. ")
+                        if (isQwenCoder) {
+                            append("You are running as a small coding assistant. Follow the latest user message exactly. ")
+                            append("Never invent the user's age, identity, experience, preferences, or background. ")
+                            append("Never continue unrelated example text or output random numbers. ")
+                            append("Do not output ChatML tokens, role labels, training data fragments, or internal formatting tokens. ")
+                            append("For beginner programming questions, explain one concept at a time in plain language, then give one short correct example and explain its output. ")
+                            append("For code requests, use the language and platform explicitly requested; do not invent libraries, APIs, endpoints, or functions. ")
+                            append("If the request is ambiguous, ask one concise clarification instead of guessing. ")
+                        }
                         append("Answer directly and accurately. Use clean Markdown: a short opening, descriptive headings only for multi-part answers, concise paragraphs, and properly nested lists. Add one relevant emoji to useful section headings, not every paragraph. ")
                         append("For steps, use numbered instructions. Put commands, paths, and code in focused, language-labelled fenced blocks that are easy to copy. For code tasks, provide runnable, logically structured code with required imports, sensible names, useful comments, and brief run instructions; state assumptions instead of inventing APIs. ")
                         append("Keep simple replies short. Avoid filler, repeated headings, raw formatting tags, and decorative clutter. Never reveal private chain-of-thought. ")
@@ -486,7 +498,9 @@ class MainActivity : ComponentActivity() {
                                 append(doc.text).append("\n--- END FILE ---")
                             }
                         }
-                        when (thinkingMode) {
+                        if (isQwenCoder) {
+                            append("Return only the requested answer. Do not add a summary wrapper, invented user profile, or unrelated introductory text. ")
+                        } else when (thinkingMode) {
                             "On" -> append("Provide a brief user-facing reasoning summary (key approach and checks only, at most 3 concise bullets) inside <summary>...</summary>, then put the response inside <answer>...</answer>. Do not narrate private thoughts.")
                             "Auto" -> append("For every request, including simple chat, provide a brief user-facing explanation of your approach and key checks (at most 3 concise bullets) inside <summary>...</summary>, then put the response inside <answer>...</answer>. Do not narrate private thoughts or hidden scratchpad text.")
                             "Off" -> append("Give only a direct answer without a reasoning summary.")
@@ -504,7 +518,9 @@ class MainActivity : ComponentActivity() {
                     var lastTokenAtNanos = 0L
                     var measuredGenerationTps = 0
                     val generatedRaw = StringBuilder()
-                    val answer = NativeLlama.generateChat(roles, contents, maxOutputTokens, temperature, topK, topP, minP, repeatPenalty, object : GenerationListener {
+                    // Lower sampling temperature reduces rambling for small Qwen2.5-Coder models.
+                    val activeTemperature = if (isQwenCoder) minOf(temperature, 0.35f) else temperature
+                    val answer = NativeLlama.generateChat(roles, contents, maxOutputTokens, activeTemperature, topK, topP, minP, repeatPenalty, object : GenerationListener {
                         override fun onToken(chunk: String) {
                             val now = android.os.SystemClock.elapsedRealtimeNanos()
                             if (firstTokenAtNanos == 0L) firstTokenAtNanos = now
