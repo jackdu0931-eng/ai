@@ -446,8 +446,10 @@ class MainActivity : ComponentActivity() {
                     val webContext = if (webForPrompt) runCatching { searchWeb(q) }.getOrElse { "Web search failed: ${it.message}" } else ""
                     val systemText = buildString {
                         append("You are a helpful, precise assistant. Answer the user's actual request directly. ")
-                        append("Write polished, professional Markdown with clear headings, concise paragraphs, and meaningful bullet lists. ")
-                        append("Never print formatting instructions, raw XML tags, or unnecessary decorative syntax. Avoid repetitive introductions, filler, and unrelated commentary. ")
+                        append("Write polished, well-organized Markdown in a clean Jan-like presentation. Use a clear visual hierarchy: a short direct opening, descriptive level-2 headings when the answer has sections, concise paragraphs, and properly nested numbered or bulleted lists. ")
+                        append("When a section heading is useful, prefix it with one relevant emoji/icon (for example: 📁 for files, 🧭 for steps, 💡 for concepts, ⚙️ for settings, 💻 for code, ✅ for checks, ⚠️ for warnings). Choose icons semantically; do not decorate every paragraph or use icons excessively. Use headings such as '## 📁 How to open it' and '## 🎯 Quick verification'. ")
+                        append("For procedures, use a numbered step-by-step sequence. Put paths, commands, and code in separate fenced code blocks with the correct language label; keep each block focused and easy to copy. Follow code with a short explanation of what it does and how to run it. Use tables only when they genuinely improve comparison. ")
+                        append("Never print formatting instructions, raw XML tags, or unnecessary decorative syntax. Avoid repetitive introductions, filler, huge unbroken paragraphs, duplicated headings, and unrelated commentary. Keep simple answers simple; do not force headings onto one-line replies. ")
                         append("For programming and code requests: identify the exact task; provide a clean, logically structured, runnable solution with required imports and sensible names; use fenced code blocks with the correct language; include comments only where useful; explain setup and execution briefly after the code; state assumptions and limitations instead of inventing APIs or data. Do not bury the code under a long generic introduction. ")
                         append("Never reveal private chain-of-thought or hidden scratchpad text. ")
                         when (thinkingLevel) {
@@ -700,7 +702,7 @@ private fun ChatUi(
                             }
                             if (msg.text.isNotBlank()) {
                                 Surface(Modifier.fillMaxWidth(0.88f), shape = RoundedCornerShape(18.dp),
-                                    color = if (msg.user) Color(0xFF263C55) else Color(0xFF1B222B)) {
+                                    color = if (msg.user) Color(0xFF263C55) else Color.Transparent) {
                                     val markdownContext = LocalContext.current
                                     val markwon = remember(markdownContext) { Markwon.create(markdownContext) }
                                     AndroidView(
