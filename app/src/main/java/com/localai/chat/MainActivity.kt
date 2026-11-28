@@ -49,8 +49,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("generation_settings", MODE_PRIVATE)
-        contextSize = prefs.getInt("context_size", 4096)
         thinkingBudget = prefs.getInt("thinking_budget", 3277)
+        val savedContext = prefs.getInt("context_size", 8192)
+        val minimumContext = when (thinkingBudget) {
+            3277 -> 8192
+            8192 -> 16384
+            16384 -> 24576
+            24576 -> 32768
+            else -> 8192
+        }
+        contextSize = maxOf(savedContext, minimumContext)
+        if (contextSize != savedContext) prefs.edit().putInt("context_size", contextSize).apply()
         thinkingMode = prefs.getString("thinking_mode", "Auto") ?: "Auto"
         historyTurns = prefs.getInt("history_turns", 4)
         setContent {
@@ -70,7 +79,7 @@ class MainActivity : ComponentActivity() {
                         thinkingBudget = it
                         prefs.edit().putInt("thinking_budget", it).apply()
                         val requiredContext = when (it) {
-                            3277 -> 4096
+                            3277 -> 8192
                             8192 -> 16384
                             16384 -> 24576
                             24576 -> 32768
