@@ -40,6 +40,9 @@ class MainActivity : ComponentActivity() {
     private var promptTokens by mutableIntStateOf(0)
     private var completionTokens by mutableIntStateOf(0)
     private var usedTokens by mutableIntStateOf(0)
+    private var liveOutput by mutableStateOf("")
+    private var streamingTokens by mutableIntStateOf(0)
+    private var tokensPerSecond by mutableIntStateOf(0)
     private val chat = mutableStateListOf<ChatMessage>()
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -74,6 +77,7 @@ class MainActivity : ComponentActivity() {
                     status = status, busy = busy, contextSize = contextSize,
                     thinkingBudget = thinkingBudget, thinkingMode = thinkingMode, historyTurns = historyTurns,
                     promptTokens = promptTokens, completionTokens = completionTokens, usedTokens = usedTokens,
+                    liveOutput = liveOutput, streamingTokens = streamingTokens, tokensPerSecond = tokensPerSecond,
                     contextNeedsReload = ready && loadedContext != contextSize,
                     pick = { picker.launch(arrayOf("*/*")) }, send = ::send, stop = ::stopGeneration,
                     onContextChange = { contextSize = it; prefs.edit().putInt("context_size", it).apply() },
@@ -160,9 +164,11 @@ class MainActivity : ComponentActivity() {
         if (q.isEmpty() || busy) return
         if (!ready) { status = "Load a GGUF model first."; return }
         chat.add(ChatMessage(q, true)); busy = true
+        liveOutput = ""; streamingTokens = 0; tokensPerSecond = 0
         status = "Preparing prompt…"
+        val generationStarted = android.os.SystemClock.elapsedRealtime()
         lifecycleScope.launch {
-            status = "Evaluating prompt • first response may take a while. You can stop it."
+            status = "Evaluating prompt…"
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val recent = chat.takeLast(historyTurns * 2)
@@ -188,7 +194,15 @@ class MainActivity : ComponentActivity() {
                         }
                         append("<|im_start|>assistant\n")
                     }
-                    val answer = NativeLlama.generate(prompt, thinkingBudget)
+                    val answer = NativeLlama.generate(prompt, thinkingBudget, GenerationListener { chunk ->
+                        runOnUiThread {
+                            liveOutput += chunk
+                            streamingTokens += 1
+                            val elapsed = ((android.os.SystemClock.elapsedRealtime() - generationStarted).coerceAtLeast(1)) / 1000.0
+                            tokensPerSecond = (streamingTokens / elapsed).toInt()
+                            status = "Generating • $tokensPerSecond tokens/sec"
+                        }
+                    })
                     val stats = NativeLlama.tokenStats()
                     Triple(answer, stats.getOrElse(0) { 0 }, stats.getOrElse(1) { 0 })
                 }.getOrElse { Triple("Generation error: ${it.message}", 0, 0) }
@@ -198,6 +212,7 @@ class MainActivity : ComponentActivity() {
             completionTokens = result.third
             usedTokens = promptTokens + completionTokens
             if (answer.isNotBlank()) chat.add(ChatMessage(answer.trim(), false))
+            liveOutput = ""
             busy = false
             status = if (answer.contains("[Generation stopped]") || answer.startsWith("Generation stopped")) "Generation stopped."
                      else "Ready • context $loadedContext • budget ${budgetLabel(thinkingBudget)}"
@@ -221,6 +236,7 @@ private fun ChatUi(
     messages: List<ChatMessage>, ready: Boolean, modelName: String?, status: String,
     busy: Boolean, contextSize: Int, thinkingBudget: Int, thinkingMode: String, historyTurns: Int,
     promptTokens: Int, completionTokens: Int, usedTokens: Int,
+    liveOutput: String, streamingTokens: Int, tokensPerSecond: Int,
     contextNeedsReload: Boolean, pick: () -> Unit, send: (String) -> Unit, stop: () -> Unit,
     onContextChange: (Int) -> Unit, onBudgetChange: (Int) -> Unit,
     onThinkingModeChange: (String) -> Unit, onHistoryChange: (Int) -> Unit, applyContext: () -> Unit
@@ -262,9 +278,20 @@ private fun ChatUi(
                         }
                     }
                     if (busy) item {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Text("Working on your response… text appears when generation finishes.", color = Color(0xFF9BA8B8), fontSize = 12.sp)
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text(
+                                    if (streamingTokens == 0) "Evaluating prompt • waiting for first token…"
+                                    else "Generating • $streamingTokens tokens • $tokensPerSecond tokens/sec",
+                                    color = Color(0xFF9CC7FF), fontSize = 12.sp
+                                )
+                            }
+                            if (liveOutput.isNotEmpty()) {
+                                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = Color(0xFF1B222B)) {
+                                    Text(liveOutput, Modifier.padding(14.dp), color = Color(0xFFE8EDF4), fontSize = 14.sp)
+                                }
+                            }
                         }
                     }
                 }
