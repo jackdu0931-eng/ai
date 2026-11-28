@@ -675,6 +675,13 @@ private fun ChatUi(
                                             Text("✎", color = Color(0xFF9BA8B8), fontSize = 19.sp)
                                         }
                                     }
+                                } else {
+                                    Row(Modifier.fillMaxWidth(0.88f), horizontalArrangement = Arrangement.Start,
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(onClick = { clipboard.setText(AnnotatedString(msg.text)) }) {
+                                            Text("⧉  Copy", color = Color(0xFF9BA8B8), fontSize = 12.sp)
+                                        }
+                                    }
                                 }
                             }
                         }
