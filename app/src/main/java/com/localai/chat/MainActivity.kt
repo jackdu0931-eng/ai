@@ -137,11 +137,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("generation_settings", MODE_PRIVATE)
         thinkingBudget = prefs.getInt("thinking_budget", 3277)
-        val savedContext = prefs.getInt("context_size", 2048)
+        val savedContext = prefs.getInt("context_size", 4096)
         contextSize = savedContext
         thinkingMode = prefs.getString("thinking_mode", "Auto") ?: "Auto"
         historyTurns = prefs.getInt("history_turns", 4)
-        maxOutputTokens = prefs.getInt("max_output_tokens", 1024)
+        maxOutputTokens = prefs.getInt("max_output_tokens", 2048)
         thinkingLevel = prefs.getString("thinking_level", "Balanced") ?: "Balanced"
         cpuThreads = prefs.getInt("cpu_threads", 4)
         promptBatchSize = prefs.getInt("prompt_batch", 512)
@@ -430,6 +430,7 @@ class MainActivity : ComponentActivity() {
         liveOutput = ""; liveThinkingSummary = ""; streamingTokens = 0
         prefillTokensPerSecond = 0; tokensPerSecond = 0
         status = "Preparing prompt…"
+        NativeLlama.resetCancel()
         lifecycleScope.launch {
             status = "Evaluating prompt…"
             val result = withContext(Dispatchers.IO) {
@@ -511,7 +512,15 @@ class MainActivity : ComponentActivity() {
                     Triple(answer, stats.getOrElse(0) { 0 }, stats.getOrElse(1) { 0 })
                 }.getOrElse { Triple("Generation error: ${it.message}", 0, 0) }
             }
-            val parsed = splitVisibleGeneration(result.first)
+            val rawResult = result.first
+            val hitContextLimit = rawResult.contains("[CONTEXT_LIMIT_REACHED]")
+            val hitOutputLimit = rawResult.contains("[OUTPUT_LIMIT_REACHED]")
+            val decoderError = rawResult.contains("[DECODER_ERROR]")
+            val stopped = rawResult.contains("[GENERATION_STOPPED]")
+            val cleanResult = rawResult.replace("[CONTEXT_LIMIT_REACHED]", "")
+                .replace("[OUTPUT_LIMIT_REACHED]", "").replace("[DECODER_ERROR]", "")
+                .replace("[GENERATION_STOPPED]", "").trim()
+            val parsed = splitVisibleGeneration(cleanResult)
             val answer = parsed.answer
             promptTokens = result.second
             completionTokens = result.third
@@ -522,8 +531,13 @@ class MainActivity : ComponentActivity() {
             liveOutput = ""
             liveThinkingSummary = ""
             busy = false
-            status = if (answer.contains("[Generation stopped]") || answer.startsWith("Generation stopped")) "Generation stopped."
-                     else "Ready • prefill $prefillTokensPerSecond tok/s • generation $tokensPerSecond tok/s"
+            status = when {
+                stopped -> "Generation stopped by user."
+                hitContextLimit -> "Context window reached • increase context size or shorten the prompt."
+                hitOutputLimit -> "Output limit reached • increase Maximum output tokens in Settings."
+                decoderError -> "Generation interrupted by the decoder • try a smaller batch or context."
+                else -> "Ready • prefill $prefillTokensPerSecond tok/s • generation $tokensPerSecond tok/s"
+            }
         }
     }
 
@@ -688,6 +702,7 @@ private fun ChatUi(
             }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                ThinkingLevelSelector(thinkingLevel, onThinkingLevelChange)
                 FilterChip(selected = webSearchEnabled, onClick = { onWebSearchChange(!webSearchEnabled) },
                     label = { Text("Web Search", fontSize = 11.sp) })
                 OutlinedButton(onClick = pickDocument, enabled = !busy) { Text("Attach", fontSize = 11.sp) }
@@ -773,7 +788,7 @@ private fun ChatUi(
                     StringSettingDropdown("Thinking mode", thinkingMode, listOf("Auto", "On", "Off"), onThinkingModeChange)
                     StringSettingDropdown("Thinking level", thinkingLevel, listOf("Fast", "Balanced", "Deep"), onThinkingLevelChange)
                     SettingDropdown("Conversation history (turns)", historyTurns, listOf(1, 2, 4, 6, 8), onHistoryChange)
-                    SettingDropdown("Maximum output tokens", maxOutputTokens, listOf(128, 256, 384, 512, 768, 1024, 1536, 2048), {
+                    SettingDropdown("Maximum output tokens", maxOutputTokens, listOf(128, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096), {
                         onAdvancedSettingsChange(it, cpuThreads, promptBatchSize, microBatchSize, temperature, topK, topP, minP, repeatPenalty)
                     })
                     Text("Maximum output tokens controls actual response length. CPU and batch changes require reloading the model.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
