@@ -204,6 +204,11 @@ class MainActivity : ComponentActivity() {
                             chat.addAll(selected.second)
                         }
                     },
+                    onDeleteChats = { indices ->
+                        indices.sortedDescending().forEach { index ->
+                            if (index in recentChats.indices) recentChats.removeAt(index)
+                        }
+                    },
                     onNewProject = { name ->
                         if (name.isNotBlank()) {
                             projects.add(name)
@@ -582,7 +587,8 @@ private fun ChatUi(
     onContextChange: (Int) -> Unit, onBudgetChange: (Int) -> Unit,
     onThinkingModeChange: (String) -> Unit, onThinkingLevelChange: (String) -> Unit, onHistoryChange: (Int) -> Unit,
     onAdvancedSettingsChange: (Int, Int, Int, Int, Float, Int, Float, Float, Float) -> Unit,
-    onNewChat: () -> Unit, onOpenChat: (Int) -> Unit, onNewProject: (String) -> Unit,
+    onNewChat: () -> Unit, onOpenChat: (Int) -> Unit, onDeleteChats: (List<Int>) -> Unit,
+    onNewProject: (String) -> Unit,
     applyContext: () -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
@@ -593,6 +599,7 @@ private fun ChatUi(
     var projectName by remember { mutableStateOf("") }
     var showTerminal by remember { mutableStateOf(false) }
     var terminalCommand by remember { mutableStateOf("pwd") }
+    var selectedChatIndices by remember { mutableStateOf(setOf<Int>()) }
     val scroll = rememberLazyListState()
     LaunchedEffect(messages.size) { if (messages.isNotEmpty()) scroll.animateScrollToItem(messages.lastIndex) }
     Surface(Modifier.fillMaxSize(), color = Color(0xFF101318)) {
@@ -608,10 +615,34 @@ private fun ChatUi(
                     TextButton(onClick = { showProjectDialog = true }, modifier = Modifier.fillMaxWidth()) { Text("+ New project") }
                     projects.forEach { Text(it, color = Color(0xFFD6DFEA), modifier = Modifier.padding(start = 10.dp)) }
                     Divider(color = Color(0xFF303946))
-                    Text("RECENT CHATS", color = Color(0xFF8996A7), fontSize = 11.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("RECENT CHATS", color = Color(0xFF8996A7), fontSize = 11.sp,
+                            modifier = Modifier.weight(1f))
+                        if (selectedChatIndices.isNotEmpty()) {
+                            TextButton(onClick = {
+                                onDeleteChats(selectedChatIndices.toList())
+                                selectedChatIndices = emptySet()
+                            }) {
+                                Text("Delete ${selectedChatIndices.size}", color = Color(0xFFFF8A80), fontSize = 11.sp)
+                            }
+                        }
+                    }
                     recentChats.forEachIndexed { index, item ->
-                        TextButton(onClick = { onOpenChat(index) }, modifier = Modifier.fillMaxWidth()) {
-                            Text(item.first, maxLines = 1, color = Color(0xFFD6DFEA))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = index in selectedChatIndices,
+                                onCheckedChange = { checked ->
+                                    selectedChatIndices = if (checked) selectedChatIndices + index
+                                        else selectedChatIndices - index
+                                },
+                                modifier = Modifier.size(34.dp)
+                            )
+                            TextButton(onClick = {
+                                selectedChatIndices = emptySet()
+                                onOpenChat(index)
+                            }, modifier = Modifier.weight(1f)) {
+                                Text(item.first, maxLines = 1, color = Color(0xFFD6DFEA))
+                            }
                         }
                     }
                     Spacer(Modifier.weight(1f))
