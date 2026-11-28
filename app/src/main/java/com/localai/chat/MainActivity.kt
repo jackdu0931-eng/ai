@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -29,7 +30,43 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private data class ChatMessage(val text: String, val user: Boolean)
+private data class ChatMessage(val text: String, val user: Boolean, val thinkingSummary: String = "")
+private data class VisibleGeneration(val summary: String, val answer: String)
+
+/** Hide private <think> scratchpad; show only concise user-facing <summary> and <answer>. */
+private fun splitVisibleGeneration(raw: String): VisibleGeneration {
+    var visible = raw
+    val thinkStart = visible.indexOf("<think>")
+    if (thinkStart >= 0) {
+        val thinkEnd = visible.indexOf("</think>", thinkStart + 7)
+        if (thinkEnd < 0) return VisibleGeneration("", "")
+        visible = visible.substring(thinkEnd + 8)
+    } else {
+        visible = visible.replace("</think>", "")
+    }
+    val summaryStart = visible.indexOf("<summary>")
+    if (summaryStart >= 0) {
+        val contentStart = summaryStart + "<summary>".length
+        val summaryEnd = visible.indexOf("</summary>", contentStart)
+        if (summaryEnd < 0) return VisibleGeneration(visible.substring(contentStart).trim(), "")
+        val summary = visible.substring(contentStart, summaryEnd).trim()
+        val rest = visible.substring(summaryEnd + "</summary>".length)
+        val answerStart = rest.indexOf("<answer>")
+        val answer = if (answerStart >= 0) {
+            val body = rest.substring(answerStart + "<answer>".length)
+            val end = body.indexOf("</answer>")
+            if (end >= 0) body.substring(0, end).trim() else body.trim()
+        } else rest.replace("</answer>", "").trim()
+        return VisibleGeneration(summary, answer)
+    }
+    val answerStart = visible.indexOf("<answer>")
+    if (answerStart >= 0) {
+        val body = visible.substring(answerStart + "<answer>".length)
+        val end = body.indexOf("</answer>")
+        return VisibleGeneration("", if (end >= 0) body.substring(0, end).trim() else body.trim())
+    }
+    return VisibleGeneration("", visible.trim())
+}
 
 class MainActivity : ComponentActivity() {
     private var modelPath by mutableStateOf<String?>(null)
@@ -60,6 +97,7 @@ class MainActivity : ComponentActivity() {
     private var completionTokens by mutableIntStateOf(0)
     private var usedTokens by mutableIntStateOf(0)
     private var liveOutput by mutableStateOf("")
+    private var liveThinkingSummary by mutableStateOf("")
     private var streamingTokens by mutableIntStateOf(0)
     private var tokensPerSecond by mutableIntStateOf(0)
     private val chat = mutableStateListOf<ChatMessage>()
@@ -101,7 +139,7 @@ class MainActivity : ComponentActivity() {
                     microBatchSize = microBatchSize, temperature = temperature, topK = topK, topP = topP,
                     minP = minP, repeatPenalty = repeatPenalty, recentChats = recentChats, projects = projects,
                     promptTokens = promptTokens, completionTokens = completionTokens, usedTokens = usedTokens,
-                    liveOutput = liveOutput, streamingTokens = streamingTokens, tokensPerSecond = tokensPerSecond,
+                    liveOutput = liveOutput, liveThinkingSummary = liveThinkingSummary, streamingTokens = streamingTokens, tokensPerSecond = tokensPerSecond,
                     contextNeedsReload = ready && (loadedContext != contextSize || loadedCpuThreads != cpuThreads || loadedPromptBatch != promptBatchSize || loadedMicroBatch != microBatchSize),
                     pick = { picker.launch(arrayOf("*/*")) }, send = ::send, stop = ::stopGeneration,
                     onContextChange = { contextSize = it; prefs.edit().putInt("context_size", it).apply() },
@@ -210,7 +248,7 @@ class MainActivity : ComponentActivity() {
         if (q.isEmpty() || busy) return
         if (!ready) { status = "Load a GGUF model first."; return }
         chat.add(ChatMessage(q, true)); busy = true
-        liveOutput = ""; streamingTokens = 0; tokensPerSecond = 0
+        liveOutput = ""; liveThinkingSummary = ""; streamingTokens = 0; tokensPerSecond = 0
         status = "Preparing prompt…"
         val generationStarted = android.os.SystemClock.elapsedRealtime()
         lifecycleScope.launch {
@@ -220,26 +258,27 @@ class MainActivity : ComponentActivity() {
                     val recent = chat.takeLast(historyTurns * 2)
                     val systemText = buildString {
                         append("You are a helpful assistant. Answer the user's request directly. Avoid unrelated additions, invented context, and unnecessary commentary. ")
+                        append("Never reveal private chain-of-thought or hidden scratchpad text. ")
                         when (thinkingMode) {
-                            "On" -> append("Think carefully before answering, but present only the useful answer.")
-                            "Off" -> append("Give a direct answer without displaying reasoning.")
+                            "On" -> append("Provide a brief user-facing reasoning summary (key approach and checks only, at most 3 concise bullets) inside <summary>...</summary>, then put the response inside <answer>...</answer>. Do not narrate private thoughts.")
+                            "Auto" -> append("For tasks that benefit from explanation, provide a brief user-facing reasoning summary (key approach and checks only, at most 3 concise bullets) inside <summary>...</summary>, then put the response inside <answer>...</answer>. For simple chat, answer directly. Do not narrate private thoughts.")
+                            "Off" -> append("Give only a direct answer without a reasoning summary.")
                         }
                     }
                     val roles = (listOf("system") + recent.map { if (it.user) "user" else "assistant" }).toTypedArray()
                     val contents = (listOf(systemText) + recent.map { it.text }).toTypedArray()
                     var uiChunkCount = 0
-                    val pendingUiText = StringBuilder()
+                    val generatedRaw = StringBuilder()
                     val answer = NativeLlama.generateChat(roles, contents, maxOutputTokens, temperature, topK, topP, minP, repeatPenalty, object : GenerationListener {
                         override fun onToken(chunk: String) {
                             uiChunkCount++
-                            pendingUiText.append(chunk)
-                            // Batch UI updates: recomposing the whole chat for every token
-                            // adds avoidable overhead on slower Android CPUs.
+                            generatedRaw.append(chunk)
+                            // Batch UI updates to avoid recomposing the chat for every token.
                             if (uiChunkCount % 4 == 0) {
-                                val textBatch = pendingUiText.toString()
-                                pendingUiText.setLength(0)
+                                val parsed = splitVisibleGeneration(generatedRaw.toString())
                                 runOnUiThread {
-                                    liveOutput += textBatch
+                                    liveThinkingSummary = parsed.summary
+                                    liveOutput = parsed.answer
                                     streamingTokens = uiChunkCount
                                     val elapsed = ((android.os.SystemClock.elapsedRealtime() - generationStarted).coerceAtLeast(1)) / 1000.0
                                     tokensPerSecond = (streamingTokens / elapsed).toInt()
@@ -255,12 +294,16 @@ class MainActivity : ComponentActivity() {
                     Triple(answer, stats.getOrElse(0) { 0 }, stats.getOrElse(1) { 0 })
                 }.getOrElse { Triple("Generation error: ${it.message}", 0, 0) }
             }
-            val answer = result.first
+            val parsed = splitVisibleGeneration(result.first)
+            val answer = parsed.answer
             promptTokens = result.second
             completionTokens = result.third
             usedTokens = promptTokens + completionTokens
-            if (answer.isNotBlank()) chat.add(ChatMessage(answer.trim(), false))
+            if (answer.isNotBlank() || parsed.summary.isNotBlank()) {
+                chat.add(ChatMessage(answer.trim(), false, parsed.summary.trim()))
+            }
             liveOutput = ""
+            liveThinkingSummary = ""
             busy = false
             status = if (answer.contains("[Generation stopped]") || answer.startsWith("Generation stopped")) "Generation stopped."
                      else "Ready • context $loadedContext • max output $maxOutputTokens"
@@ -287,7 +330,7 @@ private fun ChatUi(
     temperature: Float, topK: Int, topP: Float, minP: Float, repeatPenalty: Float,
     recentChats: List<Pair<String, List<ChatMessage>>>, projects: List<String>,
     promptTokens: Int, completionTokens: Int, usedTokens: Int,
-    liveOutput: String, streamingTokens: Int, tokensPerSecond: Int,
+    liveOutput: String, liveThinkingSummary: String, streamingTokens: Int, tokensPerSecond: Int,
     contextNeedsReload: Boolean, pick: () -> Unit, send: (String) -> Unit, stop: () -> Unit,
     onContextChange: (Int) -> Unit, onBudgetChange: (Int) -> Unit,
     onThinkingModeChange: (String) -> Unit, onHistoryChange: (Int) -> Unit,
@@ -347,10 +390,29 @@ private fun ChatUi(
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = scroll, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(messages) { msg ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = if (msg.user) Arrangement.End else Arrangement.Start) {
-                            Surface(Modifier.fillMaxWidth(0.88f), shape = RoundedCornerShape(18.dp),
-                                color = if (msg.user) Color(0xFF263C55) else Color(0xFF1B222B)) {
-                                Text(msg.text, Modifier.padding(14.dp), color = Color(0xFFE8EDF4), fontSize = 14.sp)
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = if (msg.user) Alignment.End else Alignment.Start,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (!msg.user && msg.thinkingSummary.isNotBlank()) {
+                                var summaryExpanded by remember(msg.thinkingSummary) { mutableStateOf(true) }
+                                Surface(
+                                    Modifier.fillMaxWidth(0.88f).clickable { summaryExpanded = !summaryExpanded },
+                                    shape = RoundedCornerShape(14.dp), color = Color(0xFF202B38),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF34465B))
+                                ) {
+                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Thinking summary", color = Color(0xFF9CC7FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                            Text(if (summaryExpanded) "Hide ▲" else "Show ▼", color = Color(0xFF9BA8B8), fontSize = 10.sp)
+                                        }
+                                        if (summaryExpanded) Text(msg.thinkingSummary, color = Color(0xFFD6DFEA), fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                            if (msg.text.isNotBlank()) {
+                                Surface(Modifier.fillMaxWidth(0.88f), shape = RoundedCornerShape(18.dp),
+                                    color = if (msg.user) Color(0xFF263C55) else Color(0xFF1B222B)) {
+                                    Text(msg.text, Modifier.padding(14.dp), color = Color(0xFFE8EDF4), fontSize = 14.sp)
+                                }
                             }
                         }
                     }
@@ -363,6 +425,15 @@ private fun ChatUi(
                                     else "Generating • $streamingTokens tokens • $tokensPerSecond tokens/sec",
                                     color = Color(0xFF9CC7FF), fontSize = 12.sp
                                 )
+                            }
+                            if (liveThinkingSummary.isNotEmpty()) {
+                                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = Color(0xFF202B38),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF34465B))) {
+                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Thinking summary", color = Color(0xFF9CC7FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(liveThinkingSummary, color = Color(0xFFD6DFEA), fontSize = 13.sp)
+                                    }
+                                }
                             }
                             if (liveOutput.isNotEmpty()) {
                                 Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = Color(0xFF1B222B)) {
