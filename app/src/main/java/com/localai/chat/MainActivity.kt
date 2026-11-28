@@ -62,6 +62,8 @@ class MainActivity : ComponentActivity() {
         if (contextSize != savedContext) prefs.edit().putInt("context_size", contextSize).apply()
         thinkingMode = prefs.getString("thinking_mode", "Auto") ?: "Auto"
         historyTurns = prefs.getInt("history_turns", 4)
+        val savedModelPath = prefs.getString("model_path", null)?.takeIf { File(it).isFile }
+        modelPath = savedModelPath
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
                 primary = Color(0xFF9CC7FF), background = Color(0xFF101318),
@@ -73,7 +75,7 @@ class MainActivity : ComponentActivity() {
                     thinkingBudget = thinkingBudget, thinkingMode = thinkingMode, historyTurns = historyTurns,
                     promptTokens = promptTokens, completionTokens = completionTokens, usedTokens = usedTokens,
                     contextNeedsReload = ready && loadedContext != contextSize,
-                    pick = { picker.launch(arrayOf("*/*")) }, send = ::send,
+                    pick = { picker.launch(arrayOf("*/*")) }, send = ::send, stop = ::stopGeneration,
                     onContextChange = { contextSize = it; prefs.edit().putInt("context_size", it).apply() },
                     onBudgetChange = {
                         thinkingBudget = it
@@ -99,6 +101,13 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+        if (savedModelPath != null) {
+            busy = true
+            lifecycleScope.launch {
+                loadSelectedModel()
+                busy = false
+            }
+        }
     }
 
     private fun importModel(uri: Uri) {
@@ -116,6 +125,8 @@ class MainActivity : ComponentActivity() {
             }
             path.onSuccess { localPath ->
                 modelPath = localPath
+                getSharedPreferences("generation_settings", MODE_PRIVATE)
+                    .edit().putString("model_path", localPath).apply()
                 loadSelectedModel()
             }.onFailure { status = "Import failed: ${it.message}" }
             busy = false
@@ -148,8 +159,10 @@ class MainActivity : ComponentActivity() {
         val q = text.trim()
         if (q.isEmpty() || busy) return
         if (!ready) { status = "Load a GGUF model first."; return }
-        chat.add(ChatMessage(q, true)); busy = true; status = "Generating…"
+        chat.add(ChatMessage(q, true)); busy = true
+        status = "Preparing prompt…"
         lifecycleScope.launch {
+            status = "Evaluating prompt • first response may take a while. You can stop it."
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val recent = chat.takeLast(historyTurns * 2)
@@ -184,9 +197,17 @@ class MainActivity : ComponentActivity() {
             promptTokens = result.second
             completionTokens = result.third
             usedTokens = promptTokens + completionTokens
-            chat.add(ChatMessage(answer.trim(), false)); busy = false
-            status = "Ready • context $loadedContext • budget ${budgetLabel(thinkingBudget)}"
+            if (answer.isNotBlank()) chat.add(ChatMessage(answer.trim(), false))
+            busy = false
+            status = if (answer.startsWith("Generation stopped")) "Generation stopped."
+                     else "Ready • context $loadedContext • budget ${budgetLabel(thinkingBudget)}"
         }
+    }
+
+    private fun stopGeneration() {
+        if (!busy) return
+        status = "Stopping generation…"
+        NativeLlama.cancel()
     }
 
     override fun onDestroy() {
@@ -200,7 +221,7 @@ private fun ChatUi(
     messages: List<ChatMessage>, ready: Boolean, modelName: String?, status: String,
     busy: Boolean, contextSize: Int, thinkingBudget: Int, thinkingMode: String, historyTurns: Int,
     promptTokens: Int, completionTokens: Int, usedTokens: Int,
-    contextNeedsReload: Boolean, pick: () -> Unit, send: (String) -> Unit,
+    contextNeedsReload: Boolean, pick: () -> Unit, send: (String) -> Unit, stop: () -> Unit,
     onContextChange: (Int) -> Unit, onBudgetChange: (Int) -> Unit,
     onThinkingModeChange: (String) -> Unit, onHistoryChange: (Int) -> Unit, applyContext: () -> Unit
 ) {
@@ -240,16 +261,27 @@ private fun ChatUi(
                             }
                         }
                     }
-                    if (busy) item { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
+                    if (busy) item {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Working on your response… text appears when generation finishes.", color = Color(0xFF9BA8B8), fontSize = 12.sp)
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = draft, onValueChange = { draft = it }, modifier = Modifier.weight(1f),
                     placeholder = { Text("Message Local AI…") }, maxLines = 5, shape = RoundedCornerShape(22.dp))
-                Button(onClick = { val value = draft; draft = ""; send(value) },
-                    enabled = !busy && draft.isNotBlank(), modifier = Modifier.padding(bottom = 4.dp),
-                    shape = CircleShape) { Text("Send") }
+                if (busy) {
+                    Button(onClick = stop, modifier = Modifier.padding(bottom = 4.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9B3F3F)),
+                        shape = CircleShape) { Text("Stop") }
+                } else {
+                    Button(onClick = { val value = draft; draft = ""; send(value) },
+                        enabled = ready && draft.isNotBlank(), modifier = Modifier.padding(bottom = 4.dp),
+                        shape = CircleShape) { Text("Send") }
+                }
             }
             Text("Runs locally • Your model stays on this device", color = Color(0xFF748092),
                 fontSize = 10.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
