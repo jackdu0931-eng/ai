@@ -6,6 +6,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -88,6 +90,9 @@ class MainActivity : ComponentActivity() {
                     messages = chat, ready = ready, modelName = modelPath?.let { File(it).name },
                     status = status, busy = busy, contextSize = contextSize,
                     thinkingBudget = thinkingBudget, thinkingMode = thinkingMode, historyTurns = historyTurns,
+                    maxOutputTokens = maxOutputTokens, cpuThreads = cpuThreads, promptBatchSize = promptBatchSize,
+                    microBatchSize = microBatchSize, temperature = temperature, topK = topK, topP = topP,
+                    minP = minP, repeatPenalty = repeatPenalty, recentChats = recentChats, projects = projects,
                     promptTokens = promptTokens, completionTokens = completionTokens, usedTokens = usedTokens,
                     liveOutput = liveOutput, streamingTokens = streamingTokens, tokensPerSecond = tokensPerSecond,
                     contextNeedsReload = ready && loadedContext != contextSize,
@@ -253,11 +258,17 @@ class MainActivity : ComponentActivity() {
 private fun ChatUi(
     messages: List<ChatMessage>, ready: Boolean, modelName: String?, status: String,
     busy: Boolean, contextSize: Int, thinkingBudget: Int, thinkingMode: String, historyTurns: Int,
+    maxOutputTokens: Int, cpuThreads: Int, promptBatchSize: Int, microBatchSize: Int,
+    temperature: Float, topK: Int, topP: Float, minP: Float, repeatPenalty: Float,
+    recentChats: List<Pair<String, List<ChatMessage>>>, projects: List<String>,
     promptTokens: Int, completionTokens: Int, usedTokens: Int,
     liveOutput: String, streamingTokens: Int, tokensPerSecond: Int,
     contextNeedsReload: Boolean, pick: () -> Unit, send: (String) -> Unit, stop: () -> Unit,
     onContextChange: (Int) -> Unit, onBudgetChange: (Int) -> Unit,
-    onThinkingModeChange: (String) -> Unit, onHistoryChange: (Int) -> Unit, applyContext: () -> Unit
+    onThinkingModeChange: (String) -> Unit, onHistoryChange: (Int) -> Unit,
+    onAdvancedSettingsChange: (Int, Int, Int, Int, Float, Int, Float, Float, Float) -> Unit,
+    onNewChat: () -> Unit, onOpenChat: (Int) -> Unit, onNewProject: (String) -> Unit,
+    applyContext: () -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
