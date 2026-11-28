@@ -160,7 +160,7 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jobjectAr
         llama_token tok = llama_sampler_sample(g_sampler, g_context, -1);
         if (llama_vocab_is_eog(g_vocab, tok)) break;
         char piece[512];
-        int bytes = llama_token_to_piece(g_vocab, tok, piece, sizeof(piece), 0, true);
+        int bytes = llama_token_to_piece(g_vocab, tok, piece, sizeof(piece), 0, false);
         if (bytes > 0) {
             result.append(piece, bytes);
             if (on_token) {
