@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
     private var ready by mutableStateOf(false)
     private var status by mutableStateOf("Choose a GGUF model to start.")
     private var busy by mutableStateOf(false)
-    private var contextSize by mutableIntStateOf(4096)
+    private var contextSize by mutableIntStateOf(2048)
     private var thinkingBudget by mutableIntStateOf(3277)
     private var thinkingMode by mutableStateOf("Auto")
     private var historyTurns by mutableIntStateOf(4)
@@ -130,7 +130,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("generation_settings", MODE_PRIVATE)
         thinkingBudget = prefs.getInt("thinking_budget", 3277)
-        val savedContext = prefs.getInt("context_size", 4096)
+        val savedContext = prefs.getInt("context_size", 2048)
         contextSize = savedContext
         thinkingMode = prefs.getString("thinking_mode", "Auto") ?: "Auto"
         historyTurns = prefs.getInt("history_turns", 4)
@@ -417,7 +417,6 @@ class MainActivity : ComponentActivity() {
         liveOutput = ""; liveThinkingSummary = ""; streamingTokens = 0
         prefillTokensPerSecond = 0; tokensPerSecond = 0
         status = "Preparing prompt…"
-        val generationStarted = android.os.SystemClock.elapsedRealtime()
         lifecycleScope.launch {
             status = "Evaluating prompt…"
             val result = withContext(Dispatchers.IO) {
@@ -776,7 +775,7 @@ private fun ChatUi(
                         onAdvancedSettingsChange(maxOutputTokens, cpuThreads, promptBatchSize, microBatchSize, temperature, topK, topP, minP, it)
                     }
                     Text("Temperature 0 selects greedy decoding. Sampling changes response style, not inference speed.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                    Text("Large contexts use more RAM. On a 6 GB tablet, begin around 2048–4096.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    Text("Large contexts increase memory use and can slow long prompts. On an 8 GB device, start at 2048; try 4096 only when needed.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
             },
             confirmButton = {
