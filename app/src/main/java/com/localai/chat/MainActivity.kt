@@ -28,6 +28,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.viewinterop.AndroidView
+import android.widget.TextView
+import io.noties.markwon.Markwon
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -436,7 +440,10 @@ class MainActivity : ComponentActivity() {
                     val recent = chat.takeLast(historyTurns * 2)
                     val webContext = if (webForPrompt) runCatching { searchWeb(q) }.getOrElse { "Web search failed: ${it.message}" } else ""
                     val systemText = buildString {
-                        append("You are a helpful assistant. Answer the user's request directly. Avoid unrelated additions, invented context, and unnecessary commentary. ")
+                        append("You are a helpful, precise assistant. Answer the user's actual request directly. ")
+                        append("Write polished, professional Markdown with clear headings, concise paragraphs, and meaningful bullet lists. ")
+                        append("Never print formatting instructions, raw XML tags, or unnecessary decorative syntax. Avoid repetitive introductions, filler, and unrelated commentary. ")
+                        append("For programming and code requests: identify the exact task; provide a clean, logically structured, runnable solution with required imports and sensible names; use fenced code blocks with the correct language; include comments only where useful; explain setup and execution briefly after the code; state assumptions and limitations instead of inventing APIs or data. Do not bury the code under a long generic introduction. ")
                         append("Never reveal private chain-of-thought or hidden scratchpad text. ")
                         when (thinkingLevel) {
                             "Fast" -> append("Use minimal reasoning and answer concisely. ")
@@ -663,7 +670,20 @@ private fun ChatUi(
                             if (msg.text.isNotBlank()) {
                                 Surface(Modifier.fillMaxWidth(0.88f), shape = RoundedCornerShape(18.dp),
                                     color = if (msg.user) Color(0xFF263C55) else Color(0xFF1B222B)) {
-                                    Text(msg.text, Modifier.padding(14.dp), color = Color(0xFFE8EDF4), fontSize = 14.sp)
+                                    val markdownContext = LocalContext.current
+                                    val markwon = remember(markdownContext) { Markwon.create(markdownContext) }
+                                    AndroidView(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        factory = { context ->
+                                            TextView(context).apply {
+                                                setTextColor(android.graphics.Color.rgb(232, 237, 244))
+                                                textSize = 14f
+                                                setLineSpacing(4f, 1.08f)
+                                                setPadding(0, 0, 0, 0)
+                                            }
+                                        },
+                                        update = { textView -> markwon.setMarkdown(textView, msg.text) }
+                                    )
                                 }
                                 if (msg.user) {
                                     Row(Modifier.fillMaxWidth(0.88f), horizontalArrangement = Arrangement.End,
