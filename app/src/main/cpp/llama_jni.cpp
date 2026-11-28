@@ -69,18 +69,41 @@ Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring 
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring prompt_string, jint max_tokens, jfloat temperature, jint top_k, jfloat top_p, jfloat min_p, jfloat repeat_penalty, jobject listener) {
+Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jobjectArray role_array, jobjectArray content_array, jint max_tokens, jfloat temperature, jint top_k, jfloat top_p, jfloat min_p, jfloat repeat_penalty, jobject listener) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_model || !g_context || !g_vocab || !g_sampler) return env->NewStringUTF("No model loaded.");
-    const char* chars = env->GetStringUTFChars(prompt_string, nullptr);
-    if (!chars) return env->NewStringUTF("");
-    std::string prompt(chars);
-    env->ReleaseStringUTFChars(prompt_string, chars);
     g_cancel_requested.store(false, std::memory_order_relaxed);
-    int n = -llama_tokenize(g_vocab, prompt.c_str(), (int32_t)prompt.size(), nullptr, 0, true, true);
+    const jsize role_count = env->GetArrayLength(role_array);
+    const jsize content_count = env->GetArrayLength(content_array);
+    if (role_count == 0 || role_count != content_count) return env->NewStringUTF("Invalid chat messages.");
+    std::vector<std::string> roles, contents;
+    roles.reserve(role_count); contents.reserve(content_count);
+    for (jsize i = 0; i < role_count; ++i) {
+        auto role = (jstring) env->GetObjectArrayElement(role_array, i);
+        auto content = (jstring) env->GetObjectArrayElement(content_array, i);
+        if (!role || !content) return env->NewStringUTF("Invalid chat message.");
+        const char* role_chars = env->GetStringUTFChars(role, nullptr);
+        const char* content_chars = env->GetStringUTFChars(content, nullptr);
+        if (!role_chars || !content_chars) return env->NewStringUTF("Could not read chat message.");
+        roles.emplace_back(role_chars); contents.emplace_back(content_chars);
+        env->ReleaseStringUTFChars(role, role_chars); env->ReleaseStringUTFChars(content, content_chars);
+        env->DeleteLocalRef(role); env->DeleteLocalRef(content);
+    }
+    std::vector<llama_chat_message> messages;
+    messages.reserve(role_count);
+    for (jsize i = 0; i < role_count; ++i) messages.push_back({roles[i].c_str(), contents[i].c_str()});
+    const char* chat_template = llama_model_chat_template(g_model, nullptr);
+    if (!chat_template) return env->NewStringUTF("This GGUF has no embedded chat template. Choose an instruction-tuned GGUF with a chat template.");
+    int32_t prompt_size = llama_chat_apply_template(chat_template, messages.data(), messages.size(), true, nullptr, 0);
+    if (prompt_size <= 0 || prompt_size > 131072) return env->NewStringUTF("The model chat template could not format this conversation.");
+    std::vector<char> prompt_buffer((size_t)prompt_size + 1);
+    int32_t formatted = llama_chat_apply_template(chat_template, messages.data(), messages.size(), true, prompt_buffer.data(), (int32_t)prompt_buffer.size());
+    if (formatted < 0 || formatted > prompt_size) return env->NewStringUTF("Chat template formatting failed.");
+    std::string prompt(prompt_buffer.data(), (size_t)formatted);
+    int n = -llama_tokenize(g_vocab, prompt.c_str(), (int32_t)prompt.size(), nullptr, 0, false, true);
     if (n <= 0 || n > 32768) return env->NewStringUTF("Prompt too long.");
     std::vector<llama_token> tokens(n);
-    int count = llama_tokenize(g_vocab, prompt.c_str(), (int32_t)prompt.size(), tokens.data(), n, true, true);
+    int count = llama_tokenize(g_vocab, prompt.c_str(), (int32_t)prompt.size(), tokens.data(), n, false, true);
     if (count < 0) return env->NewStringUTF("Tokenization failed.");
     tokens.resize(count);
     g_prompt_tokens = (int)tokens.size();
