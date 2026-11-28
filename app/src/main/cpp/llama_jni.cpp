@@ -38,8 +38,8 @@ Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring 
     env->ReleaseStringUTFChars(path_string, path);
     if (!g_model) { LOGE("Model load failed"); return JNI_FALSE; }
     llama_context_params cp = llama_context_default_params();
-    cp.n_ctx = (uint32_t)std::max(512, std::min(4096, (int)ctx_size));
-    cp.n_batch = 512;
+    cp.n_ctx = (uint32_t)std::max(512, std::min(32768, (int)ctx_size));
+    cp.n_batch = cp.n_ctx;
     g_context = llama_init_from_model(g_model, cp);
     if (!g_context) { release_locked(); return JNI_FALSE; }
     g_vocab = llama_model_get_vocab(g_model);
@@ -57,7 +57,7 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
     std::string prompt(chars);
     env->ReleaseStringUTFChars(prompt_string, chars);
     int n = -llama_tokenize(g_vocab, prompt.c_str(), (int32_t)prompt.size(), nullptr, 0, true, true);
-    if (n <= 0 || n > 8192) return env->NewStringUTF("Prompt too long.");
+    if (n <= 0 || n > 32768) return env->NewStringUTF("Prompt too long.");
     std::vector<llama_token> tokens(n);
     int count = llama_tokenize(g_vocab, prompt.c_str(), (int32_t)prompt.size(), tokens.data(), n, true, true);
     if (count < 0) return env->NewStringUTF("Tokenization failed.");
@@ -70,7 +70,9 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
     llama_batch batch = llama_batch_get_one(tokens.data(), (int32_t)tokens.size());
     if (llama_decode(g_context, batch) != 0) return env->NewStringUTF("Prompt evaluation failed; try shorter input.");
     std::string result;
-    int limit = std::max(1, std::min(512, (int)max_tokens));
+    const int available_tokens = std::max(0, g_context_capacity - g_prompt_tokens);
+    const int requested_tokens = (int)max_tokens <= 0 ? available_tokens : (int)max_tokens;
+    const int limit = std::min(requested_tokens, available_tokens);
     for (int i = 0; i < limit; ++i) {
         llama_token tok = llama_sampler_sample(g_sampler, g_context, -1);
         if (llama_vocab_is_eog(g_vocab, tok)) break;
@@ -78,8 +80,11 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
         int bytes = llama_token_to_piece(g_vocab, tok, piece, sizeof(piece), 0, true);
         if (bytes > 0) result.append(piece, bytes);
         g_completion_tokens++;
-        batch = llama_batch_get_one(&tok, 1);
-        if (llama_decode(g_context, batch) != 0) break;
+        // Do not decode beyond the configured context window after the final allowed token.
+        if (i + 1 < limit) {
+            batch = llama_batch_get_one(&tok, 1);
+            if (llama_decode(g_context, batch) != 0) break;
+        }
     }
     return env->NewStringUTF(result.c_str());
 }
