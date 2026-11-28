@@ -1,7 +1,8 @@
 package com.localai.chat
 
-internal fun interface GenerationListener {
+internal interface GenerationListener {
     fun onToken(text: String)
+    fun onProgress(text: String)
 }
 
 internal object NativeLlama {
