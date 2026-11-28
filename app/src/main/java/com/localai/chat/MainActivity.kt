@@ -176,14 +176,18 @@ class MainActivity : ComponentActivity() {
                         append("<|im_start|>assistant\n")
                     }
                     var uiChunkCount = 0
+                    val pendingUiText = StringBuilder()
                     val answer = NativeLlama.generate(prompt, thinkingBudget, object : GenerationListener {
                         override fun onToken(chunk: String) {
                             uiChunkCount++
+                            pendingUiText.append(chunk)
                             // Batch UI updates: recomposing the whole chat for every token
                             // adds avoidable overhead on slower Android CPUs.
                             if (uiChunkCount % 4 == 0) {
+                                val textBatch = pendingUiText.toString()
+                                pendingUiText.setLength(0)
                                 runOnUiThread {
-                                    liveOutput += chunk
+                                    liveOutput += textBatch
                                     streamingTokens = uiChunkCount
                                     val elapsed = ((android.os.SystemClock.elapsedRealtime() - generationStarted).coerceAtLeast(1)) / 1000.0
                                     tokensPerSecond = (streamingTokens / elapsed).toInt()
