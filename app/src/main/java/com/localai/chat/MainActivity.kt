@@ -23,8 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -621,6 +619,7 @@ private fun ChatUi(
                             Text(modelName ?: "On-device GGUF chat", color = Color(0xFF9BA8B8), fontSize = 12.sp)
                         }
                     }
+                }
 
                 TextButton(onClick = { showSettings = true }) { Text("Settings") }
                 OutlinedButton(onClick = pick, enabled = !busy) { Text(if (ready) "Change model" else "Select GGUF") }
@@ -667,10 +666,10 @@ private fun ChatUi(
                                     Row(Modifier.fillMaxWidth(0.88f), horizontalArrangement = Arrangement.End,
                                         verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(onClick = { clipboard.setText(AnnotatedString(msg.text)) }) {
-                                            Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy prompt", tint = Color(0xFF9BA8B8))
+                                            Text("⧉", color = Color(0xFF9BA8B8), fontSize = 19.sp)
                                         }
                                         IconButton(onClick = { draft = msg.text }) {
-                                            Icon(Icons.Outlined.Edit, contentDescription = "Edit prompt", tint = Color(0xFF9BA8B8))
+                                            Text("✎", color = Color(0xFF9BA8B8), fontSize = 19.sp)
                                         }
                                     }
                                 }
