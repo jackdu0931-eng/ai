@@ -44,5 +44,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("io.noties.markwon:core:4.6.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
