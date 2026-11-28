@@ -21,6 +21,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -339,6 +341,7 @@ private fun ChatUi(
     applyContext: () -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
     var showSettings by remember { mutableStateOf(false) }
     var showSidebar by remember { mutableStateOf(true) }
     var showProjectDialog by remember { mutableStateOf(false) }
@@ -412,6 +415,17 @@ private fun ChatUi(
                                 Surface(Modifier.fillMaxWidth(0.88f), shape = RoundedCornerShape(18.dp),
                                     color = if (msg.user) Color(0xFF263C55) else Color(0xFF1B222B)) {
                                     Text(msg.text, Modifier.padding(14.dp), color = Color(0xFFE8EDF4), fontSize = 14.sp)
+                                }
+                                if (msg.user) {
+                                    Row(Modifier.fillMaxWidth(0.88f), horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(onClick = { clipboard.setText(AnnotatedString(msg.text)) }) {
+                                            Text("Copy", fontSize = 11.sp)
+                                        }
+                                        TextButton(onClick = { draft = msg.text }) {
+                                            Text("Edit", fontSize = 11.sp)
+                                        }
+                                    }
                                 }
                             }
                         }
