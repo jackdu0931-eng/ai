@@ -73,7 +73,6 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jobjectArray role_array, jobjectArray content_array, jint max_tokens, jfloat temperature, jint top_k, jfloat top_p, jfloat min_p, jfloat repeat_penalty, jobject listener) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_model || !g_context || !g_vocab || !g_sampler) return env->NewStringUTF("No model loaded.");
-    g_cancel_requested.store(false, std::memory_order_relaxed);
     const jsize role_count = env->GetArrayLength(role_array);
     const jsize content_count = env->GetArrayLength(content_array);
     if (role_count == 0 || role_count != content_count) return env->NewStringUTF("Invalid chat messages.");
@@ -175,11 +174,20 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jobjectAr
         // Do not decode beyond the configured context window after the final allowed token.
         if (i + 1 < limit) {
             llama_batch next_batch = llama_batch_get_one(&tok, 1);
-            if (llama_decode(g_context, next_batch) != 0) break;
+            if (llama_decode(g_context, next_batch) != 0) {
+                if (!g_cancel_requested.load(std::memory_order_relaxed)) {
+                    result += "\n\n[DECODER_ERROR]";
+                }
+                break;
+            }
         }
     }
     if (g_cancel_requested.load(std::memory_order_relaxed)) {
-        result += "\n\n[Generation stopped]";
+        result += "\n\n[GENERATION_STOPPED]";
+    } else if (limit > 0 && g_completion_tokens >= limit) {
+        result += (available_tokens <= requested_tokens)
+            ? "\n\n[CONTEXT_LIMIT_REACHED]"
+            : "\n\n[OUTPUT_LIMIT_REACHED]";
     }
     if (on_progress) {
         const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - generation_started).count();
