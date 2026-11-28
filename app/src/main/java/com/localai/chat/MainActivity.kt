@@ -102,6 +102,21 @@ class MainActivity : ComponentActivity() {
                         prefs.edit().putString("thinking_mode", it).apply()
                     },
                     onHistoryChange = { historyTurns = it; prefs.edit().putInt("history_turns", it).apply() },
+                    onAdvancedSettingsChange = { maxOut, threads, batch, micro, temp, k, p, mp, penalty ->
+                        maxOutputTokens = maxOut
+                        cpuThreads = threads
+                        promptBatchSize = batch
+                        microBatchSize = micro.coerceAtMost(batch)
+                        temperature = temp
+                        topK = k
+                        topP = p
+                        minP = mp
+                        repeatPenalty = penalty
+                        prefs.edit().putInt("max_output_tokens", maxOut).putInt("cpu_threads", threads)
+                            .putInt("prompt_batch", batch).putInt("micro_batch", microBatchSize)
+                            .putFloat("temperature", temp).putInt("top_k", k).putFloat("top_p", p)
+                            .putFloat("min_p", mp).putFloat("repeat_penalty", penalty).apply()
+                    },
                     applyContext = ::reloadWithSelectedContext
                 )
             }
@@ -142,7 +157,7 @@ class MainActivity : ComponentActivity() {
         val path = modelPath ?: return
         status = "Loading model with context $contextSize…"
         ready = withContext(Dispatchers.IO) {
-            runCatching { NativeLlama.loadModel(path, contextSize) }.getOrDefault(false)
+            runCatching { NativeLlama.loadModel(path, contextSize, cpuThreads, promptBatchSize, microBatchSize) }.getOrDefault(false)
         }
         if (ready) loadedContext = contextSize
         status = if (ready) "Model ready • context $loadedContext • thinking budget ${budgetLabel(thinkingBudget)}"
