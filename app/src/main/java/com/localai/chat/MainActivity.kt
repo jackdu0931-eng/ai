@@ -194,13 +194,18 @@ class MainActivity : ComponentActivity() {
                         }
                         append("<|im_start|>assistant\n")
                     }
-                    val answer = NativeLlama.generate(prompt, thinkingBudget, GenerationListener { chunk ->
-                        runOnUiThread {
-                            liveOutput += chunk
-                            streamingTokens += 1
-                            val elapsed = ((android.os.SystemClock.elapsedRealtime() - generationStarted).coerceAtLeast(1)) / 1000.0
-                            tokensPerSecond = (streamingTokens / elapsed).toInt()
-                            status = "Generating • $tokensPerSecond tokens/sec"
+                    val answer = NativeLlama.generate(prompt, thinkingBudget, object : GenerationListener {
+                        override fun onToken(chunk: String) {
+                            runOnUiThread {
+                                liveOutput += chunk
+                                streamingTokens += 1
+                                val elapsed = ((android.os.SystemClock.elapsedRealtime() - generationStarted).coerceAtLeast(1)) / 1000.0
+                                tokensPerSecond = (streamingTokens / elapsed).toInt()
+                                status = "Generating • $tokensPerSecond tokens/sec"
+                            }
+                        }
+                        override fun onProgress(message: String) {
+                            runOnUiThread { status = message }
                         }
                     })
                     val stats = NativeLlama.tokenStats()
