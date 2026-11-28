@@ -1158,6 +1158,7 @@ private object RichPdfRenderer {
               .cover h1 { color:white; font-size:29px; line-height:1.2; margin:16px 0 0;
                 border:0; padding:0; }
               main { padding:0 48px 30px; }
+              main > h1:first-child { display:none; }
               h1 { color:#173b67; font-size:25px; line-height:1.25; margin:26px 0 14px;
                 padding-bottom:10px; border-bottom:2px solid #d9e7f5; }
               h2 { color:#174a7e; font-size:19px; margin:27px 0 10px; padding-bottom:6px;
