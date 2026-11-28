@@ -12,12 +12,18 @@ static llama_model* g_model = nullptr;
 static llama_context* g_context = nullptr;
 static llama_sampler* g_sampler = nullptr;
 static const llama_vocab* g_vocab = nullptr;
+static int g_prompt_tokens = 0;
+static int g_completion_tokens = 0;
+static int g_context_capacity = 0;
 
 static void release_locked() {
     if (g_sampler) { llama_sampler_free(g_sampler); g_sampler = nullptr; }
     if (g_context) { llama_free(g_context); g_context = nullptr; }
     if (g_model) { llama_model_free(g_model); g_model = nullptr; }
     g_vocab = nullptr;
+    g_prompt_tokens = 0;
+    g_completion_tokens = 0;
+    g_context_capacity = 0;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -37,6 +43,7 @@ Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring 
     g_context = llama_init_from_model(g_model, cp);
     if (!g_context) { release_locked(); return JNI_FALSE; }
     g_vocab = llama_model_get_vocab(g_model);
+    g_context_capacity = (int)cp.n_ctx;
     g_sampler = llama_sampler_init_greedy();
     return g_sampler ? JNI_TRUE : JNI_FALSE;
 }
@@ -55,6 +62,9 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
     int count = llama_tokenize(g_vocab, prompt.c_str(), (int32_t)prompt.size(), tokens.data(), n, true, true);
     if (count < 0) return env->NewStringUTF("Tokenization failed.");
     tokens.resize(count);
+    g_prompt_tokens = (int)tokens.size();
+    g_completion_tokens = 0;
+    if (g_prompt_tokens >= g_context_capacity) return env->NewStringUTF("Prompt is larger than the context window; increase context or shorten the chat.");
     llama_memory_clear(llama_get_memory(g_context), true);
     llama_sampler_reset(g_sampler);
     llama_batch batch = llama_batch_get_one(tokens.data(), (int32_t)tokens.size(), 0, 0);
@@ -68,11 +78,22 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
         char piece[512];
         int bytes = llama_token_to_piece(g_vocab, tok, piece, sizeof(piece), 0, true);
         if (bytes > 0) result.append(piece, bytes);
+        g_completion_tokens++;
         batch = llama_batch_get_one(&tok, 1, pos++, 0);
         if (llama_decode(g_context, batch) != 0) break;
     }
     return env->NewStringUTF(result.c_str());
 }
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_localai_chat_NativeLlama_getTokenStatsNative(JNIEnv* env, jobject) {
+    jint values[4] = {(jint)g_prompt_tokens, (jint)g_completion_tokens,
+        (jint)(g_prompt_tokens + g_completion_tokens), (jint)g_context_capacity};
+    jintArray result = env->NewIntArray(4);
+    if (result) env->SetIntArrayRegion(result, 0, 4, values);
+    return result;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_localai_chat_NativeLlama_releaseNative(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lock(g_mutex);
