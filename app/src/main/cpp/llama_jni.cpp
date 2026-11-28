@@ -18,6 +18,9 @@ static int g_prompt_tokens = 0;
 static int g_completion_tokens = 0;
 static int g_context_capacity = 0;
 static std::atomic<bool> g_cancel_requested{false};
+static int g_prompt_batch_size = 128;
+static int g_cpu_threads = 4;
+static int g_micro_batch_size = 128;
 
 static bool localai_abort_callback(void*) {
     return g_cancel_requested.load(std::memory_order_relaxed);
@@ -35,7 +38,7 @@ static void release_locked() {
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring path_string, jint ctx_size) {
+Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring path_string, jint ctx_size, jint threads, jint batch_size, jint micro_batch_size) {
     std::lock_guard<std::mutex> lock(g_mutex);
     release_locked();
     const char* path = env->GetStringUTFChars(path_string, nullptr);
@@ -47,12 +50,14 @@ Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring 
     if (!g_model) { LOGE("Model load failed"); return JNI_FALSE; }
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = (uint32_t)std::max(512, std::min(32768, (int)ctx_size));
-    cp.n_batch = std::min<uint32_t>(cp.n_ctx, 512);
-    cp.n_ubatch = 128;
-    const unsigned int detected_threads = std::thread::hardware_concurrency();
-    const int cpu_threads = static_cast<int>(std::max(1u, detected_threads > 2 ? std::min(6u, detected_threads - 2) : 1u));
-    cp.n_threads = cpu_threads;
-    cp.n_threads_batch = cpu_threads;
+    g_prompt_batch_size = std::clamp((int)batch_size, 16, 2048);
+    g_micro_batch_size = std::clamp((int)micro_batch_size, 16, g_prompt_batch_size);
+    const unsigned int detected_threads = std::max(1u, std::thread::hardware_concurrency());
+    g_cpu_threads = std::clamp((int)threads, 1, (int)detected_threads);
+    cp.n_batch = std::min<uint32_t>(cp.n_ctx, (uint32_t)g_prompt_batch_size);
+    cp.n_ubatch = std::min<uint32_t>(cp.n_batch, (uint32_t)g_micro_batch_size);
+    cp.n_threads = g_cpu_threads;
+    cp.n_threads_batch = g_cpu_threads;
     g_context = llama_init_from_model(g_model, cp);
     if (!g_context) { release_locked(); return JNI_FALSE; }
     g_vocab = llama_model_get_vocab(g_model);
@@ -64,7 +69,7 @@ Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring 
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring prompt_string, jint max_tokens, jobject listener) {
+Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring prompt_string, jint max_tokens, jfloat temperature, jint top_k, jfloat top_p, jfloat min_p, jfloat repeat_penalty, jobject listener) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_model || !g_context || !g_vocab || !g_sampler) return env->NewStringUTF("No model loaded.");
     const char* chars = env->GetStringUTFChars(prompt_string, nullptr);
@@ -82,13 +87,22 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
     g_completion_tokens = 0;
     if (g_prompt_tokens >= g_context_capacity) return env->NewStringUTF("Prompt is larger than the context window; increase context or shorten the chat.");
     llama_memory_clear(llama_get_memory(g_context), true);
-    llama_sampler_reset(g_sampler);
+    if (g_sampler) { llama_sampler_free(g_sampler); g_sampler = nullptr; }
+    auto sampler_params = llama_sampler_chain_default_params();
+    g_sampler = llama_sampler_chain_init(sampler_params);
+    if (!g_sampler) return env->NewStringUTF("Sampler initialization failed.");
+    llama_sampler_chain_add(g_sampler, llama_sampler_init_penalties(llama_vocab_n_tokens(g_vocab), 64, std::max(1.0f, (float)repeat_penalty), 0.0f, 0.0f));
+    if (top_k > 0) llama_sampler_chain_add(g_sampler, llama_sampler_init_top_k(std::clamp((int)top_k, 1, 200)));
+    llama_sampler_chain_add(g_sampler, llama_sampler_init_top_p(std::clamp((float)top_p, 0.05f, 1.0f), 1));
+    if (min_p > 0.0f) llama_sampler_chain_add(g_sampler, llama_sampler_init_min_p(std::clamp((float)min_p, 0.0f, 1.0f), 1));
+    if (temperature <= 0.01f) llama_sampler_chain_add(g_sampler, llama_sampler_init_greedy());
+    else { llama_sampler_chain_add(g_sampler, llama_sampler_init_temp(std::clamp((float)temperature, 0.05f, 2.0f))); llama_sampler_chain_add(g_sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED)); }
     jclass listener_class = env->GetObjectClass(listener);
     jmethodID on_token = listener_class ? env->GetMethodID(listener_class, "onToken", "(Ljava/lang/String;)V") : nullptr;
     jmethodID on_progress = listener_class ? env->GetMethodID(listener_class, "onProgress", "(Ljava/lang/String;)V") : nullptr;
 
     // Evaluate the prompt in smaller batches so long prompts do not appear frozen.
-    const int prompt_chunk_size = 128;
+    const int prompt_chunk_size = g_prompt_batch_size;
     for (int offset = 0; offset < (int)tokens.size(); offset += prompt_chunk_size) {
         if (g_cancel_requested.load(std::memory_order_relaxed)) {
             return env->NewStringUTF("Generation stopped while evaluating the prompt.");
