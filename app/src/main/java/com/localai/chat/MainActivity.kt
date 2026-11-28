@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
     private var repeatPenalty by mutableFloatStateOf(1.1f)
     private var sidebarOpen by mutableStateOf(true)
     private val recentChats = mutableStateListOf<Pair<String, List<ChatMessage>>>()
+    private val projects = mutableStateListOf<String>()
     private var loadedContext by mutableIntStateOf(0)
     private var promptTokens by mutableIntStateOf(0)
     private var completionTokens by mutableIntStateOf(0)
@@ -291,11 +292,34 @@ private fun ChatUi(
 ) {
     var draft by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
+    var showSidebar by remember { mutableStateOf(true) }
+    var showProjectDialog by remember { mutableStateOf(false) }
+    var projectName by remember { mutableStateOf("") }
     val scroll = rememberLazyListState()
     LaunchedEffect(messages.size) { if (messages.isNotEmpty()) scroll.animateScrollToItem(messages.lastIndex) }
     Surface(Modifier.fillMaxSize(), color = Color(0xFF101318)) {
-        Column(Modifier.fillMaxSize().navigationBarsPadding().padding(14.dp)) {
+        Row(Modifier.fillMaxSize().navigationBarsPadding()) {
+            if (showSidebar) Surface(Modifier.fillMaxHeight().width(230.dp), color = Color(0xFF171D25)) {
+                Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Local AI", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Button(onClick = onNewChat, modifier = Modifier.fillMaxWidth(), enabled = !busy) { Text("+  New chat") }
+                    Text("PROJECTS", color = Color(0xFF8996A7), fontSize = 11.sp)
+                    TextButton(onClick = { showProjectDialog = true }, modifier = Modifier.fillMaxWidth()) { Text("+ New project") }
+                    projects.forEach { Text(it, color = Color(0xFFD6DFEA), modifier = Modifier.padding(start = 10.dp)) }
+                    Divider(color = Color(0xFF303946))
+                    Text("RECENT CHATS", color = Color(0xFF8996A7), fontSize = 11.sp)
+                    recentChats.forEachIndexed { index, item ->
+                        TextButton(onClick = { onOpenChat(index) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(item.first, maxLines = 1, color = Color(0xFFD6DFEA))
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { showSettings = true }) { Text("Settings") }
+                }
+            }
+            Column(Modifier.weight(1f).fillMaxHeight().padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { showSidebar = !showSidebar }) { Text("☰") }
                 Column(Modifier.weight(1f)) {
                     Text("Local AI", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     Text(modelName ?: "On-device GGUF chat", color = Color(0xFF9BA8B8), fontSize = 12.sp)
@@ -360,7 +384,18 @@ private fun ChatUi(
             }
             Text("Runs locally • Your model stays on this device", color = Color(0xFF748092),
                 fontSize = 10.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
+            }
         }
+    }
+
+    if (showProjectDialog) {
+        AlertDialog(
+            onDismissRequest = { showProjectDialog = false },
+            title = { Text("New project") },
+            text = { OutlinedTextField(value = projectName, onValueChange = { projectName = it }, label = { Text("Project name") }) },
+            confirmButton = { TextButton(onClick = { onNewProject(projectName.trim()); projectName = ""; showProjectDialog = false }) { Text("Create") } },
+            dismissButton = { TextButton(onClick = { showProjectDialog = false }) { Text("Cancel") } }
+        )
     }
 
     if (showSettings) {
