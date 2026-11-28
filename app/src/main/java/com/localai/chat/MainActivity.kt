@@ -457,7 +457,7 @@ class MainActivity : ComponentActivity() {
                         }
                         when (thinkingMode) {
                             "On" -> append("Provide a brief user-facing reasoning summary (key approach and checks only, at most 3 concise bullets) inside <summary>...</summary>, then put the response inside <answer>...</answer>. Do not narrate private thoughts.")
-                            "Auto" -> append("For tasks that benefit from explanation, provide a brief user-facing reasoning summary (key approach and checks only, at most 3 concise bullets) inside <summary>...</summary>, then put the response inside <answer>...</answer>. For simple chat, answer directly. Do not narrate private thoughts.")
+                            "Auto" -> append("For every request, including simple chat, provide a brief user-facing explanation of your approach and key checks (at most 3 concise bullets) inside <summary>...</summary>, then put the response inside <answer>...</answer>. Do not narrate private thoughts or hidden scratchpad text.")
                             "Off" -> append("Give only a direct answer without a reasoning summary.")
                         }
                     }
@@ -524,7 +524,10 @@ class MainActivity : ComponentActivity() {
             completionTokens = result.third
             usedTokens = promptTokens + completionTokens
             if (answer.isNotBlank() || parsed.summary.isNotBlank()) {
-                chat.add(ChatMessage(answer.trim(), false, parsed.summary.trim()))
+                val panelSummary = if (thinkingMode == "Off") "" else parsed.summary.trim().ifBlank {
+                    "This model did not return a separate explanation for this response."
+                }
+                chat.add(ChatMessage(answer.trim(), false, panelSummary))
             } else if (hitContextLimit || hitOutputLimit || decoderError) {
                 chat.add(ChatMessage(
                     "I ran out of generation capacity before producing a complete answer. Increase the context size and/or maximum output tokens, then try again.",
@@ -686,12 +689,15 @@ private fun ChatUi(
                                     color = Color(0xFF9CC7FF), fontSize = 12.sp
                                 )
                             }
-                            if (liveThinkingSummary.isNotEmpty()) {
+                            if (thinkingMode != "Off") {
                                 Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = Color(0xFF202B38),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF34465B))) {
                                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text("Thinking summary", color = Color(0xFF9CC7FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                        Text(liveThinkingSummary, color = Color(0xFFD6DFEA), fontSize = 13.sp)
+                                        Text(
+                                            liveThinkingSummary.ifBlank { "Preparing a concise explanation…" },
+                                            color = Color(0xFFD6DFEA), fontSize = 13.sp
+                                        )
                                     }
                                 }
                             }
