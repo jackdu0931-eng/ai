@@ -53,6 +53,9 @@ class MainActivity : ComponentActivity() {
     private val recentChats = mutableStateListOf<Pair<String, List<ChatMessage>>>()
     private val projects = mutableStateListOf<String>()
     private var loadedContext by mutableIntStateOf(0)
+    private var loadedCpuThreads by mutableIntStateOf(0)
+    private var loadedPromptBatch by mutableIntStateOf(0)
+    private var loadedMicroBatch by mutableIntStateOf(0)
     private var promptTokens by mutableIntStateOf(0)
     private var completionTokens by mutableIntStateOf(0)
     private var usedTokens by mutableIntStateOf(0)
@@ -99,7 +102,7 @@ class MainActivity : ComponentActivity() {
                     minP = minP, repeatPenalty = repeatPenalty, recentChats = recentChats, projects = projects,
                     promptTokens = promptTokens, completionTokens = completionTokens, usedTokens = usedTokens,
                     liveOutput = liveOutput, streamingTokens = streamingTokens, tokensPerSecond = tokensPerSecond,
-                    contextNeedsReload = ready && loadedContext != contextSize,
+                    contextNeedsReload = ready && (loadedContext != contextSize || loadedCpuThreads != cpuThreads || loadedPromptBatch != promptBatchSize || loadedMicroBatch != microBatchSize),
                     pick = { picker.launch(arrayOf("*/*")) }, send = ::send, stop = ::stopGeneration,
                     onContextChange = { contextSize = it; prefs.edit().putInt("context_size", it).apply() },
                     onBudgetChange = {
@@ -186,7 +189,7 @@ class MainActivity : ComponentActivity() {
         ready = withContext(Dispatchers.IO) {
             runCatching { NativeLlama.loadModel(path, contextSize, cpuThreads, promptBatchSize, microBatchSize) }.getOrDefault(false)
         }
-        if (ready) loadedContext = contextSize
+        if (ready) { loadedContext = contextSize; loadedCpuThreads = cpuThreads; loadedPromptBatch = promptBatchSize; loadedMicroBatch = microBatchSize }
         status = if (ready) "Model ready • context $loadedContext • thinking budget ${budgetLabel(thinkingBudget)}"
                  else "Could not load model. Confirm it is a valid GGUF."
     }
