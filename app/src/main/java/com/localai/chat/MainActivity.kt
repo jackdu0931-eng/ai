@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -403,14 +405,48 @@ private fun ChatUi(
             onDismissRequest = { showSettings = false },
             title = { Text("Generation settings") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     SettingDropdown("Context size", contextSize, listOf(1024, 2048, 4096, 8192, 16384, 24576, 32768), onContextChange)
-                    Text("Changing context requires reloading the model.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                    StringSettingDropdown("Thinking", thinkingMode, listOf("Auto", "On", "Off"), onThinkingModeChange)
-                    ThinkingBudgetDropdown(thinkingBudget, onBudgetChange)
-                    Text("Thinking budget limits total generated tokens (reasoning plus final answer). Actual output is also limited by remaining context. The /think and /no_think switches are designed for Qwen3 models.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    StringSettingDropdown("Thinking mode", thinkingMode, listOf("Auto", "On", "Off"), onThinkingModeChange)
                     SettingDropdown("Conversation history (turns)", historyTurns, listOf(1, 2, 4, 6, 8), onHistoryChange)
-                    Text("Large contexts use substantially more RAM. On a 6 GB device, start at 4096; 16K–32K may fail or make the tablet unresponsive, especially with larger models.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    SettingDropdown("Maximum output tokens", maxOutputTokens, listOf(64, 128, 256, 384, 512, 768, 1024), {
+                        onAdvancedSettingsChange(it, cpuThreads, promptBatchSize, microBatchSize, temperature, topK, topP, minP, repeatPenalty)
+                    })
+                    Text("Maximum output tokens controls actual response length. CPU and batch changes require reloading the model.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    Divider()
+                    Text("PERFORMANCE", color = Color(0xFF9CC7FF), fontWeight = FontWeight.Bold)
+                    SettingDropdown("CPU threads", cpuThreads, (1..8).toList(), {
+                        onAdvancedSettingsChange(maxOutputTokens, it, promptBatchSize, microBatchSize, temperature, topK, topP, minP, repeatPenalty)
+                    })
+                    SettingDropdown("Prompt batch size", promptBatchSize, listOf(32, 64, 128, 256, 512, 1024, 2048), {
+                        onAdvancedSettingsChange(maxOutputTokens, cpuThreads, it, microBatchSize.coerceAtMost(it), temperature, topK, topP, minP, repeatPenalty)
+                    })
+                    SettingDropdown("Micro-batch size", microBatchSize, listOf(16, 32, 64, 128, 256, 512).filter { it <= promptBatchSize }, {
+                        onAdvancedSettingsChange(maxOutputTokens, cpuThreads, promptBatchSize, it, temperature, topK, topP, minP, repeatPenalty)
+                    })
+                    Text("Larger batches may speed up prompt processing but use more RAM. Micro-batch must not exceed prompt batch.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    Divider()
+                    Text("SAMPLING", color = Color(0xFF9CC7FF), fontWeight = FontWeight.Bold)
+                    FloatSetting("Temperature", temperature, 0f, 2f, 0.05f) {
+                        onAdvancedSettingsChange(maxOutputTokens, cpuThreads, promptBatchSize, microBatchSize, it, topK, topP, minP, repeatPenalty)
+                    }
+                    SettingDropdown("Top-K (0 = disabled)", topK, listOf(0, 20, 40, 60, 80, 100, 120), {
+                        onAdvancedSettingsChange(maxOutputTokens, cpuThreads, promptBatchSize, microBatchSize, temperature, it, topP, minP, repeatPenalty)
+                    })
+                    FloatSetting("Top-P", topP, 0.1f, 1f, 0.05f) {
+                        onAdvancedSettingsChange(maxOutputTokens, cpuThreads, promptBatchSize, microBatchSize, temperature, topK, it, minP, repeatPenalty)
+                    }
+                    FloatSetting("Min-P", minP, 0f, 0.3f, 0.01f) {
+                        onAdvancedSettingsChange(maxOutputTokens, cpuThreads, promptBatchSize, microBatchSize, temperature, topK, topP, it, repeatPenalty)
+                    }
+                    FloatSetting("Repetition penalty", repeatPenalty, 1f, 1.5f, 0.01f) {
+                        onAdvancedSettingsChange(maxOutputTokens, cpuThreads, promptBatchSize, microBatchSize, temperature, topK, topP, minP, it)
+                    }
+                    Text("Temperature 0 selects greedy decoding. Sampling changes response style, not inference speed.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    Text("Large contexts use more RAM. On a 6 GB tablet, begin around 2048–4096.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
             },
             confirmButton = {
@@ -423,6 +459,18 @@ private fun ChatUi(
     }
 }
 
+
+@Composable
+private fun FloatSetting(label: String, value: Float, min: Float, max: Float, step: Float, onChange: (Float) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text("$label: ${String.format(java.util.Locale.US, "%.2f", value)}", style = MaterialTheme.typography.labelLarge)
+        Slider(
+            value = value,
+            onValueChange = { raw -> onChange((kotlin.math.round(raw / step) * step).coerceIn(min, max)) },
+            valueRange = min..max
+        )
+    }
+}
 
 @Composable
 private fun TokenUsagePanel(prompt: Int, completion: Int, used: Int, total: Int) {
