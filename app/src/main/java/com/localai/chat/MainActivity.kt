@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
     private var liveOutput by mutableStateOf("")
     private var liveThinkingSummary by mutableStateOf("")
     private var streamingTokens by mutableIntStateOf(0)
+    private var prefillTokensPerSecond by mutableIntStateOf(0)
     private var tokensPerSecond by mutableIntStateOf(0)
     private val chat = mutableStateListOf<ChatMessage>()
     private val attachedDocuments = mutableStateListOf<AttachedDocument>()
@@ -413,7 +414,8 @@ class MainActivity : ComponentActivity() {
         val docsForPrompt = attachedDocuments.toList()
         val webForPrompt = webSearchEnabled
         chat.add(ChatMessage(q, true)); busy = true
-        liveOutput = ""; liveThinkingSummary = ""; streamingTokens = 0; tokensPerSecond = 0
+        liveOutput = ""; liveThinkingSummary = ""; streamingTokens = 0
+        prefillTokensPerSecond = 0; tokensPerSecond = 0
         status = "Preparing prompt…"
         val generationStarted = android.os.SystemClock.elapsedRealtime()
         lifecycleScope.launch {
@@ -446,9 +448,15 @@ class MainActivity : ComponentActivity() {
                     val roles = (listOf("system") + recent.map { if (it.user) "user" else "assistant" }).toTypedArray()
                     val contents = (listOf(systemText) + recent.map { it.text }).toTypedArray()
                     var uiChunkCount = 0
+                    var firstTokenAtNanos = 0L
+                    var lastTokenAtNanos = 0L
+                    var measuredGenerationTps = 0
                     val generatedRaw = StringBuilder()
                     val answer = NativeLlama.generateChat(roles, contents, maxOutputTokens, temperature, topK, topP, minP, repeatPenalty, object : GenerationListener {
                         override fun onToken(chunk: String) {
+                            val now = android.os.SystemClock.elapsedRealtimeNanos()
+                            if (firstTokenAtNanos == 0L) firstTokenAtNanos = now
+                            lastTokenAtNanos = now
                             uiChunkCount++
                             generatedRaw.append(chunk)
                             // Batch UI updates to avoid recomposing the chat for every token.
@@ -458,14 +466,23 @@ class MainActivity : ComponentActivity() {
                                     liveThinkingSummary = parsed.summary
                                     liveOutput = parsed.answer
                                     streamingTokens = uiChunkCount
-                                    val elapsed = ((android.os.SystemClock.elapsedRealtime() - generationStarted).coerceAtLeast(1)) / 1000.0
-                                    tokensPerSecond = (streamingTokens / elapsed).toInt()
-                                    status = "Generating • $tokensPerSecond tokens/sec"
+                                    val elapsed = (lastTokenAtNanos - firstTokenAtNanos) / 1_000_000_000.0
+                                    measuredGenerationTps = if (elapsed > 0.0 && uiChunkCount > 1)
+                                        ((uiChunkCount - 1) / elapsed).toInt() else 0
+                                    tokensPerSecond = measuredGenerationTps
+                                    status = "Generating • $tokensPerSecond tok/s"
                                 }
                             }
                         }
                         override fun onProgress(message: String) {
-                            runOnUiThread { status = message }
+                            runOnUiThread {
+                                if (message.startsWith("Prompt prefill:")) {
+                                    Regex("""•\s*(\d+)\s*tok/s""").find(message)
+                                        ?.groupValues?.getOrNull(1)?.toIntOrNull()
+                                        ?.let { prefillTokensPerSecond = it }
+                                }
+                                status = message
+                            }
                         }
                     })
                     val stats = NativeLlama.tokenStats()
@@ -484,7 +501,7 @@ class MainActivity : ComponentActivity() {
             liveThinkingSummary = ""
             busy = false
             status = if (answer.contains("[Generation stopped]") || answer.startsWith("Generation stopped")) "Generation stopped."
-                     else "Ready • context $loadedContext • max output $maxOutputTokens"
+                     else "Ready • prefill $prefillTokensPerSecond tok/s • generation $tokensPerSecond tok/s"
         }
     }
 
