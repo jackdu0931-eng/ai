@@ -36,6 +36,17 @@ class MainActivity : ComponentActivity() {
     private var thinkingBudget by mutableIntStateOf(3277)
     private var thinkingMode by mutableStateOf("Auto")
     private var historyTurns by mutableIntStateOf(4)
+    private var maxOutputTokens by mutableIntStateOf(256)
+    private var cpuThreads by mutableIntStateOf(4)
+    private var promptBatchSize by mutableIntStateOf(512)
+    private var microBatchSize by mutableIntStateOf(128)
+    private var temperature by mutableFloatStateOf(0.7f)
+    private var topK by mutableIntStateOf(40)
+    private var topP by mutableFloatStateOf(0.9f)
+    private var minP by mutableFloatStateOf(0.05f)
+    private var repeatPenalty by mutableFloatStateOf(1.1f)
+    private var sidebarOpen by mutableStateOf(true)
+    private val recentChats = mutableStateListOf<Pair<String, List<ChatMessage>>>()
     private var loadedContext by mutableIntStateOf(0)
     private var promptTokens by mutableIntStateOf(0)
     private var completionTokens by mutableIntStateOf(0)
@@ -57,6 +68,15 @@ class MainActivity : ComponentActivity() {
         contextSize = savedContext
         thinkingMode = prefs.getString("thinking_mode", "Auto") ?: "Auto"
         historyTurns = prefs.getInt("history_turns", 4)
+        maxOutputTokens = prefs.getInt("max_output_tokens", 256)
+        cpuThreads = prefs.getInt("cpu_threads", 4)
+        promptBatchSize = prefs.getInt("prompt_batch", 512)
+        microBatchSize = prefs.getInt("micro_batch", 128)
+        temperature = prefs.getFloat("temperature", 0.7f)
+        topK = prefs.getInt("top_k", 40)
+        topP = prefs.getFloat("top_p", 0.9f)
+        minP = prefs.getFloat("min_p", 0.05f)
+        repeatPenalty = prefs.getFloat("repeat_penalty", 1.1f)
         val savedModelPath = prefs.getString("model_path", null)?.takeIf { File(it).isFile }
         modelPath = savedModelPath
         setContent {
@@ -82,6 +102,16 @@ class MainActivity : ComponentActivity() {
                         prefs.edit().putString("thinking_mode", it).apply()
                     },
                     onHistoryChange = { historyTurns = it; prefs.edit().putInt("history_turns", it).apply() },
+                    onAdvancedSettings = { maxOut, threads, batch, micro, temp, k, p, mp, penalty ->
+                        maxOutputTokens = maxOut; cpuThreads = threads; promptBatchSize = batch; microBatchSize = micro
+                        temperature = temp; topK = k; topP = p; minP = mp; repeatPenalty = penalty
+                        prefs.edit().putInt("max_output_tokens", maxOut).putInt("cpu_threads", threads)
+                            .putInt("prompt_batch", batch).putInt("micro_batch", micro).putFloat("temperature", temp)
+                            .putInt("top_k", k).putFloat("top_p", p).putFloat("min_p", mp)
+                            .putFloat("repeat_penalty", penalty).apply()
+                    },
+                    onNewChat = { if (chat.isNotEmpty()) { recentChats.add(0, (chat.firstOrNull { it.user }?.text?.take(28) ?: "Chat") to chat.toList()); chat.clear() } },
+                    onOpenChat = { index -> if (index in recentChats.indices) { chat.clear(); chat.addAll(recentChats[index].second) } },
                     applyContext = ::reloadWithSelectedContext
                 )
             }
