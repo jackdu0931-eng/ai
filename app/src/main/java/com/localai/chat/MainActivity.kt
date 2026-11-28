@@ -546,7 +546,10 @@ class MainActivity : ComponentActivity() {
                     var lastTokenAtNanos = 0L
                     var measuredGenerationTps = 0
                     val generatedRaw = StringBuilder()
-                    // Lower sampling temperature reduces rambling for small Qwen2.5-Coder models.
+                    // Apply conservative sampling only to Qwen coder models; keep other models' settings unchanged.
+                    val activeModelName = (modelDisplayName ?: modelPath?.let { File(it).name } ?: "")
+                    val isQwenCoder = activeModelName.contains("qwen", ignoreCase = true) &&
+                        activeModelName.contains("coder", ignoreCase = true)
                     val activeTemperature = if (isQwenCoder) minOf(temperature, 0.35f) else temperature
                     val answer = NativeLlama.generateChat(roles, contents, maxOutputTokens, activeTemperature, topK, topP, minP, repeatPenalty, object : GenerationListener {
                         override fun onToken(chunk: String) {
