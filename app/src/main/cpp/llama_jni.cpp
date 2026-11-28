@@ -5,6 +5,7 @@
 #include <mutex>
 #include <algorithm>
 #include <atomic>
+#include <thread>
 #include "llama.h"
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "LocalAI", __VA_ARGS__)
@@ -46,7 +47,12 @@ Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring 
     if (!g_model) { LOGE("Model load failed"); return JNI_FALSE; }
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = (uint32_t)std::max(512, std::min(32768, (int)ctx_size));
-    cp.n_batch = cp.n_ctx;
+    cp.n_batch = std::min<uint32_t>(cp.n_ctx, 128);
+    cp.n_ubatch = 16;
+    const unsigned int detected_threads = std::thread::hardware_concurrency();
+    const int cpu_threads = static_cast<int>(std::max(1u, detected_threads > 1 ? detected_threads - 1 : 1u));
+    cp.n_threads = cpu_threads;
+    cp.n_threads_batch = cpu_threads;
     g_context = llama_init_from_model(g_model, cp);
     if (!g_context) { release_locked(); return JNI_FALSE; }
     g_vocab = llama_model_get_vocab(g_model);
@@ -82,7 +88,7 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
     jmethodID on_progress = listener_class ? env->GetMethodID(listener_class, "onProgress", "(Ljava/lang/String;)V") : nullptr;
 
     // Evaluate the prompt in smaller batches so long prompts do not appear frozen.
-    const int prompt_chunk_size = 128;
+    const int prompt_chunk_size = 16;
     for (int offset = 0; offset < (int)tokens.size(); offset += prompt_chunk_size) {
         if (g_cancel_requested.load(std::memory_order_relaxed)) {
             return env->NewStringUTF("Generation stopped while evaluating the prompt.");
