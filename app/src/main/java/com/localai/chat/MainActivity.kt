@@ -102,16 +102,6 @@ class MainActivity : ComponentActivity() {
                         prefs.edit().putString("thinking_mode", it).apply()
                     },
                     onHistoryChange = { historyTurns = it; prefs.edit().putInt("history_turns", it).apply() },
-                    onAdvancedSettings = { maxOut, threads, batch, micro, temp, k, p, mp, penalty ->
-                        maxOutputTokens = maxOut; cpuThreads = threads; promptBatchSize = batch; microBatchSize = micro
-                        temperature = temp; topK = k; topP = p; minP = mp; repeatPenalty = penalty
-                        prefs.edit().putInt("max_output_tokens", maxOut).putInt("cpu_threads", threads)
-                            .putInt("prompt_batch", batch).putInt("micro_batch", micro).putFloat("temperature", temp)
-                            .putInt("top_k", k).putFloat("top_p", p).putFloat("min_p", mp)
-                            .putFloat("repeat_penalty", penalty).apply()
-                    },
-                    onNewChat = { if (chat.isNotEmpty()) { recentChats.add(0, (chat.firstOrNull { it.user }?.text?.take(28) ?: "Chat") to chat.toList()); chat.clear() } },
-                    onOpenChat = { index -> if (index in recentChats.indices) { chat.clear(); chat.addAll(recentChats[index].second) } },
                     applyContext = ::reloadWithSelectedContext
                 )
             }
