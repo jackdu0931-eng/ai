@@ -3,7 +3,6 @@ package com.localai.chat
 import android.net.Uri
 import android.graphics.Color as AndroidColor
 import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -19,12 +18,9 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -1277,7 +1273,7 @@ private object StyledPdfWriter {
                     t.matches(Regex("^[-*+]\\s+.*")) -> drawLine("-  " + t.drop(2).replace("**", ""), PDType1Font.HELVETICA, 9.5f, ink, indent = 10f)
                     t.matches(Regex("^\\d+[.)]\\s+.*")) -> drawLine(t.replace(Regex("^\\d+[.)]"), "•").replace("**", ""), PDType1Font.HELVETICA, 9.5f, ink, indent = 8f)
                     t.startsWith("---") || t.startsWith("***") -> { ensure(12f); stream.setStrokingColor(0.82f, 0.86f, 0.90f); stream.moveTo(left, y); stream.lineTo(right, y); stream.stroke(); y -= 12f }
-                    else -> drawLine(t.replace(Regex("\\*\\*(.*?)\\*\\*"), "$1").replace("*", ""), PDType1Font.HELVETICA, 9.5f, ink)
+                    else -> drawLine(t.replace(Regex("\\*\\*(.*?)\\*\\*"), "\\$1").replace("*", ""), PDType1Font.HELVETICA, 9.5f, ink)
                 }
             }
             if (inCode) drawCode()
