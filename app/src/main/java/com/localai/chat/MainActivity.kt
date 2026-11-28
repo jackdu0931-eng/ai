@@ -1272,7 +1272,9 @@ private object RichPdfRenderer {
                 border-radius:7px; padding:13px 16px; margin:14px 0; }
               .equation { text-align:center; background:#f4f6fa; border:1px solid #e1e6ee;
                 padding:13px; margin:15px 0; border-radius:6px; font-family:serif;
-                font-size:17px; color:#173b67; }
+                font-size:17px; color:#173b67; overflow-x:auto; }
+              math { font-family:"Noto Serif",serif; font-size:1.15em; }
+              math[display="inline"] { display:inline-block; vertical-align:middle; }
               .diagram { width:100%; margin:16px 0; overflow:visible; }
               .diagram text { font-family:Roboto,sans-serif; font-size:13px; fill:#173b67; }
               .diagram rect { fill:#edf5fc; stroke:#397bb5; stroke-width:1.5; rx:8; }
@@ -1294,6 +1296,7 @@ private object RichPdfRenderer {
         val web = WebView(context)
         web.settings.javaScriptEnabled = false
         web.settings.domStorageEnabled = false
+        web.settings.blockNetworkLoads = true
         web.settings.defaultTextEncodingName = "UTF-8"
         web.setBackgroundColor(android.graphics.Color.WHITE)
         web.webViewClient = object : WebViewClient() {
