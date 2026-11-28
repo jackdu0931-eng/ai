@@ -4,6 +4,7 @@
 #include <vector>
 #include <mutex>
 #include <algorithm>
+#include <atomic>
 #include "llama.h"
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "LocalAI", __VA_ARGS__)
@@ -15,6 +16,11 @@ static const llama_vocab* g_vocab = nullptr;
 static int g_prompt_tokens = 0;
 static int g_completion_tokens = 0;
 static int g_context_capacity = 0;
+static std::atomic<bool> g_cancel_requested{false};
+
+static bool localai_abort_callback(void*) {
+    return g_cancel_requested.load(std::memory_order_relaxed);
+}
 
 static void release_locked() {
     if (g_sampler) { llama_sampler_free(g_sampler); g_sampler = nullptr; }
@@ -24,6 +30,7 @@ static void release_locked() {
     g_prompt_tokens = 0;
     g_completion_tokens = 0;
     g_context_capacity = 0;
+    g_cancel_requested.store(false, std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -44,6 +51,8 @@ Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring 
     if (!g_context) { release_locked(); return JNI_FALSE; }
     g_vocab = llama_model_get_vocab(g_model);
     g_context_capacity = (int)cp.n_ctx;
+    g_cancel_requested.store(false, std::memory_order_relaxed);
+    llama_set_abort_callback(g_context, localai_abort_callback, nullptr);
     g_sampler = llama_sampler_init_greedy();
     return g_sampler ? JNI_TRUE : JNI_FALSE;
 }
@@ -56,6 +65,7 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
     if (!chars) return env->NewStringUTF("");
     std::string prompt(chars);
     env->ReleaseStringUTFChars(prompt_string, chars);
+    g_cancel_requested.store(false, std::memory_order_relaxed);
     int n = -llama_tokenize(g_vocab, prompt.c_str(), (int32_t)prompt.size(), nullptr, 0, true, true);
     if (n <= 0 || n > 32768) return env->NewStringUTF("Prompt too long.");
     std::vector<llama_token> tokens(n);
@@ -68,7 +78,10 @@ Java_com_localai_chat_NativeLlama_generateNative(JNIEnv* env, jobject, jstring p
     llama_memory_clear(llama_get_memory(g_context), true);
     llama_sampler_reset(g_sampler);
     llama_batch batch = llama_batch_get_one(tokens.data(), (int32_t)tokens.size());
-    if (llama_decode(g_context, batch) != 0) return env->NewStringUTF("Prompt evaluation failed; try shorter input.");
+    if (llama_decode(g_context, batch) != 0) {
+        if (g_cancel_requested.load(std::memory_order_relaxed)) return env->NewStringUTF("Generation stopped while evaluating the prompt.");
+        return env->NewStringUTF("Prompt evaluation failed; try shorter input.");
+    }
     std::string result;
     const int available_tokens = std::max(0, g_context_capacity - g_prompt_tokens);
     const int requested_tokens = (int)max_tokens <= 0 ? available_tokens : (int)max_tokens;
@@ -96,6 +109,11 @@ Java_com_localai_chat_NativeLlama_getTokenStatsNative(JNIEnv* env, jobject) {
     jintArray result = env->NewIntArray(4);
     if (result) env->SetIntArrayRegion(result, 0, 4, values);
     return result;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_localai_chat_NativeLlama_cancelNative(JNIEnv*, jobject) {
+    g_cancel_requested.store(true, std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT void JNICALL
