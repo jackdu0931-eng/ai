@@ -317,6 +317,11 @@ class MainActivity : ComponentActivity() {
                                 if (ext == "html" || ext == "htm") raw = raw
                                     .replace(Regex("""(?is)<script.*?</script>|<style.*?</style>"""), " ")
                                     .replace(Regex("""(?s)<[^>]+>"""), " ")
+                                if (ext == "rtf") raw = raw
+                                    .replace(Regex("""(?i)\\par[d]?"""), "\n")
+                                    .replace(Regex("""\\'[0-9a-fA-F]{2}"""), " ")
+                                    .replace(Regex("""\\[a-zA-Z]+-?\d* ?"""), "")
+                                    .replace("{", "").replace("}", "")
                                 raw
                             }
                             else -> throw IllegalArgumentException("Supported: PDF, DOCX, TXT, MD, CSV, JSON, XML, HTML, RTF and common text files.")
