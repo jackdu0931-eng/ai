@@ -24,17 +24,16 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Set up Gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Android build tools
+        run: sdkmanager "cmake;3.22.1" "ndk;27.0.12077973"
+      - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
       - name: Build debug APK
-        run: |
-          if [ -f ./gradlew ]; then
-            chmod +x ./gradlew
-            ./gradlew --no-daemon :app:assembleDebug
-          else
-            echo "Gradle wrapper is missing from this repository."
-            exit 1
-          fi
+        run: gradle --no-daemon :app:assembleDebug
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
