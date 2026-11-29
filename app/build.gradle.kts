@@ -51,12 +51,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
-    implementation("io.noties.markwon:core:4.6.2") {
-        exclude(group = "com.atlassian.commonmark", module = "commonmark")
-    }
-    // Markwon GitHub-Flavored Markdown table rendering support.
+    // Keep Markwon and its GFM tables extension on the same CommonMark version.
+    implementation("io.noties.markwon:core:4.6.2")
     implementation("io.noties.markwon:ext-tables:4.6.2")
-    implementation("org.commonmark:commonmark:0.23.0")
-    implementation("org.commonmark:commonmark-ext-gfm-tables:0.23.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
