@@ -39,15 +39,14 @@ static void release_locked() {
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring path_string, jint ctx_size, jint threads, jint batch_size, jint micro_batch_size) {
+Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring path_string, jint ctx_size, jint threads, jint batch_size, jint micro_batch_size, jint gpu_layers) {
     std::lock_guard<std::mutex> lock(g_mutex);
     release_locked();
     const char* path = env->GetStringUTFChars(path_string, nullptr);
     if (!path) return JNI_FALSE;
     llama_model_params mp = llama_model_default_params();
-    // Experimental Vulkan build: offload a conservative 20 layers to the GPU.
-    // Set to 0 here to force CPU-only inference if the device driver is unstable.
-    mp.n_gpu_layers = 20;
+    // -1 = automatic/all layers, 0 = CPU only, positive = requested layer count.
+    mp.n_gpu_layers = std::max(-1, (int)gpu_layers);
     g_model = llama_model_load_from_file(path, mp);
     env->ReleaseStringUTFChars(path_string, path);
     if (!g_model) { LOGE("Model load failed"); return JNI_FALSE; }
