@@ -539,7 +539,7 @@ class MainActivity : ComponentActivity() {
         val webForPrompt = webSearchEnabled
         val customSystemPrompt = systemPrompt.trim().ifBlank { DEFAULT_SYSTEM_PROMPT }
         val wantsDocument = Regex(
-            """\\b(create|generate|export|save|make|download)\\b.*\\b(pdf|docx|word|xlsx|excel|csv|document|file|report|assignment)\\b""",
+            """\b(create|generate|export|save|make|download)\b.*\b(pdf|docx|word|xlsx|excel|csv|document|file|report|assignment)\b""",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(q)
         chat.add(ChatMessage(q, true)); busy = true
