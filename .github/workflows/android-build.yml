@@ -3,7 +3,7 @@ name: Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, "experimental/android-vulkan-gpu"]
     paths:
       - "**/*.kt"
       - "**/*.cpp"
@@ -37,6 +37,11 @@ jobs:
         run: |
           yes | sdkmanager --licenses >/dev/null
           sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Install Vulkan shader build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslc spirv-headers
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4

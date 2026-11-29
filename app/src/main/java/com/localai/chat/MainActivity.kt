@@ -67,6 +67,12 @@ For code, provide complete, runnable examples with necessary imports when approp
 Do not invent facts, and keep the final answer clear and relevant."""
 
 private data class ChatMessage(val text: String, val user: Boolean, val thinkingSummary: String = "", val attachments: List<AttachedDocument> = emptyList())
+private data class RemoteGgufModel(
+    val repoId: String, val fileName: String, val sizeBytes: Long,
+    val downloads: Int, val likes: Int, val description: String, val tags: List<String>
+) {
+    val displayName: String get() = "$repoId • $fileName"
+}
 private data class AttachedDocument(val name: String, val text: String)
 private data class VisibleGeneration(val summary: String, val answer: String)
 
@@ -128,6 +134,9 @@ class MainActivity : ComponentActivity() {
     private var modelPath by mutableStateOf<String?>(null)
     private var modelDisplayName by mutableStateOf<String?>(null)
     private val savedModels = mutableStateListOf<Pair<String, String>>()
+    private val remoteModels = mutableStateListOf<RemoteGgufModel>()
+    private var modelSearchBusy by mutableStateOf(false)
+    private var deviceRamGb by mutableStateOf(6.0)
     private var ready by mutableStateOf(false)
     private var status by mutableStateOf("Choose a GGUF model to start.")
     private var busy by mutableStateOf(false)
@@ -203,6 +212,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val memoryInfo = android.app.ActivityManager.MemoryInfo()
+        (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(memoryInfo)
+        deviceRamGb = memoryInfo.totalMem / (1024.0 * 1024.0 * 1024.0)
         val prefs = getSharedPreferences("generation_settings", MODE_PRIVATE)
         thinkingBudget = prefs.getInt("thinking_budget", 3277)
         systemPrompt = prefs.getString("system_prompt", DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT
@@ -246,6 +258,8 @@ class MainActivity : ComponentActivity() {
                 ChatUi(
                     messages = chat, ready = ready, modelName = modelDisplayName ?: modelPath?.let { File(it).name },
                     modelOptions = savedModels.toList(), onModelSelect = ::switchModel,
+                    remoteModels = remoteModels.toList(), modelSearchBusy = modelSearchBusy, deviceRamGb = deviceRamGb,
+                    searchRemoteModels = ::searchRemoteModels, downloadRemoteModel = ::downloadRemoteModel,
                     documents = attachedDocuments, webSearchEnabled = webSearchEnabled,
                     terminalOutput = terminalOutput, terminalBusy = terminalBusy,
                     status = status, busy = busy, contextSize = contextSize,
@@ -322,6 +336,120 @@ class MainActivity : ComponentActivity() {
                 loadSelectedModel()
                 busy = false
             }
+        }
+    }
+
+    private fun searchRemoteModels(query: String) {
+        if (modelSearchBusy) return
+        modelSearchBusy = true
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+                    val endpoint = "https://huggingface.co/api/models?search=$encoded&filter=gguf&sort=downloads&direction=-1&limit=20&blobs=true"
+                    val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                        setRequestProperty("User-Agent", "LocalAI-Android/1.0")
+                    }
+                    try {
+                        require(connection.responseCode in 200..299) { "Model catalogue returned HTTP ${connection.responseCode}" }
+                        val array = org.json.JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
+                        buildList {
+                            for (i in 0 until array.length()) {
+                                val item = array.optJSONObject(i) ?: continue
+                                val repoId = item.optString("id")
+                                val siblings = item.optJSONArray("siblings") ?: continue
+                                val files = mutableListOf<Pair<String, Long>>()
+                                for (j in 0 until siblings.length()) {
+                                    val sibling = siblings.optJSONObject(j) ?: continue
+                                    val filename = sibling.optString("rfilename")
+                                    if (filename.endsWith(".gguf", true)) {
+                                        val lfs = sibling.optJSONObject("lfs")
+                                        val size = sibling.optLong("size", lfs?.optLong("size", -1L) ?: -1L)
+                                        files.add(filename to size)
+                                    }
+                                }
+                                if (files.isEmpty()) continue
+                                val preferred = files.sortedWith(compareBy<Pair<String, Long>> {
+                                    when {
+                                        it.first.contains("Q4_K_M", true) -> 0
+                                        it.first.contains("Q4_K_S", true) -> 1
+                                        it.first.contains("Q5_K_M", true) -> 2
+                                        it.first.contains("Q4_0", true) -> 3
+                                        else -> 4
+                                    }
+                                }.thenBy { if (it.second > 0) it.second else Long.MAX_VALUE }).first()
+                                val card = item.optJSONObject("cardData")
+                                val tagsJson = item.optJSONArray("tags")
+                                val tags = buildList {
+                                    if (tagsJson != null) for (k in 0 until tagsJson.length()) add(tagsJson.optString(k))
+                                }
+                                add(RemoteGgufModel(
+                                    repoId, preferred.first, preferred.second,
+                                    item.optInt("downloads"), item.optInt("likes"),
+                                    card?.optString("description").orEmpty().take(360), tags
+                                ))
+                            }
+                        }
+                    } finally { connection.disconnect() }
+                }
+            }
+            result.onSuccess { found ->
+                remoteModels.clear()
+                remoteModels.addAll(found)
+                status = if (found.isEmpty()) "No GGUF files found. Try another model name." else "Found ${found.size} GGUF model repositories."
+            }.onFailure { status = "Model search failed: ${it.message}" }
+            modelSearchBusy = false
+        }
+    }
+
+    private fun downloadRemoteModel(model: RemoteGgufModel) {
+        if (busy) return
+        lifecycleScope.launch {
+            busy = true
+            ready = false
+            status = "Downloading ${model.fileName}…"
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val safeName = model.fileName.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val target = File(File(filesDir, "models").apply { mkdirs() },
+                        "${System.currentTimeMillis()}-$safeName")
+                    val encodedPath = model.fileName.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+                    val url = URL("https://huggingface.co/${model.repoId}/resolve/main/$encodedPath?download=true")
+                    val connection = (url.openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 20000
+                        readTimeout = 60000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "LocalAI-Android/1.0")
+                    }
+                    try {
+                        require(connection.responseCode in 200..299) { "Download failed: HTTP ${connection.responseCode}" }
+                        connection.inputStream.use { input -> target.outputStream().buffered().use { output -> input.copyTo(output) } }
+                        if (model.sizeBytes > 0 && target.length() != model.sizeBytes) {
+                            target.delete()
+                            error("Downloaded file size did not match the repository metadata. Please retry.")
+                        }
+                    } finally { connection.disconnect() }
+                    target
+                }
+            }
+            result.onSuccess { file ->
+                val name = file.name.substringAfter('-')
+                val prefs = getSharedPreferences("generation_settings", MODE_PRIVATE)
+                savedModels.removeAll { it.second == file.absolutePath }
+                savedModels.add(0, name to file.absolutePath)
+                prefs.edit().putString("model_registry", modelRegistryJson()).apply()
+                modelPath = file.absolutePath
+                modelDisplayName = name
+                prefs.edit().putString("model_path", file.absolutePath).putString("model_file_name", name).apply()
+                withContext(Dispatchers.IO) { runCatching { NativeLlama.release() } }
+                loadSelectedModel()
+            }.onFailure {
+                status = "Download failed: ${it.message}"
+                ready = modelPath?.let { path -> File(path).isFile } == true
+            }
+            busy = false
         }
     }
 
@@ -852,6 +980,8 @@ private fun ChatUi(
     busy: Boolean, contextSize: Int, thinkingBudget: Int, thinkingMode: String, historyTurns: Int,
     maxOutputTokens: Int, thinkingLevel: String, cpuThreads: Int, promptBatchSize: Int, microBatchSize: Int, systemPrompt: String,
     modelOptions: List<Pair<String, String>>, onModelSelect: (String, String) -> Unit,
+    remoteModels: List<RemoteGgufModel>, modelSearchBusy: Boolean, deviceRamGb: Double,
+    searchRemoteModels: (String) -> Unit, downloadRemoteModel: (RemoteGgufModel) -> Unit,
     temperature: Float, topK: Int, topP: Float, minP: Float, repeatPenalty: Float,
     recentChats: List<Pair<String, List<ChatMessage>>>, projects: List<String>,
     promptTokens: Int, completionTokens: Int, usedTokens: Int,
@@ -873,6 +1003,7 @@ private fun ChatUi(
     var showProjectDialog by remember { mutableStateOf(false) }
     var projectName by remember { mutableStateOf("") }
     var showTerminal by remember { mutableStateOf(false) }
+    var showModelLibrary by remember { mutableStateOf(false) }
     var terminalCommand by remember { mutableStateOf("pwd") }
     var liveThinkingExpanded by remember { mutableStateOf(false) }
     var selectedChatIndices by remember { mutableStateOf(setOf<Int>()) }
@@ -938,7 +1069,8 @@ private fun ChatUi(
                 )
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { showSettings = true }) { Text("Settings") }
-                OutlinedButton(onClick = pick, enabled = !busy) { Text(if (ready) "Change model" else "Select model") }
+                OutlinedButton(onClick = pick, enabled = !busy) { Text(if (ready) "Import" else "Select model") }
+                OutlinedButton(onClick = { showModelLibrary = true }, enabled = !busy) { Text("Model Library") }
             }
             Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(status, color = Color(0xFF9CC7FF), fontSize = 11.sp, maxLines = 1)
@@ -1154,6 +1286,15 @@ private fun ChatUi(
         )
     }
 
+    if (showModelLibrary) {
+        ModelLibraryDialog(
+            models = remoteModels, searching = modelSearchBusy, deviceRamGb = deviceRamGb,
+            onSearch = searchRemoteModels,
+            onDownload = { model -> showModelLibrary = false; downloadRemoteModel(model) },
+            onDismiss = { showModelLibrary = false }
+        )
+    }
+
     if (showSettings) {
         AlertDialog(
             onDismissRequest = { showSettings = false },
@@ -1227,6 +1368,75 @@ private fun ChatUi(
 }
 
 
+
+@Composable
+private fun ModelLibraryDialog(
+    models: List<RemoteGgufModel>, searching: Boolean, deviceRamGb: Double,
+    onSearch: (String) -> Unit, onDownload: (RemoteGgufModel) -> Unit, onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("Qwen GGUF") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("GGUF Model Library") },
+        text = {
+            Column(Modifier.fillMaxWidth().heightIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Browse Hugging Face GGUF repositories. Choose a model file to download and install it on this device.",
+                    style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(query, { query = it }, modifier = Modifier.weight(1f),
+                        singleLine = true, label = { Text("Search models") })
+                    Button(onClick = { onSearch(query) }, enabled = !searching && query.isNotBlank()) {
+                        if (searching) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        else Text("Search")
+                    }
+                }
+                if (models.isEmpty() && !searching) {
+                    Text("Search for a model family, e.g. Qwen, Gemma, Phi or Llama.", color = Color.Gray,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f, fill = false)) {
+                    items(models) { model ->
+                        val sizeGb = model.sizeBytes / (1024.0 * 1024.0 * 1024.0)
+                        val estimatedPeak = if (model.sizeBytes > 0) sizeGb * 1.25 + 0.8 else 99.0
+                        val fit = when {
+                            model.sizeBytes <= 0 -> "Size unknown • check before downloading"
+                            estimatedPeak <= (deviceRamGb * 0.42) -> "Good fit • estimated memory use ~${"%.1f".format(sizeGb * 1.25)} GB"
+                            estimatedPeak <= (deviceRamGb * 0.68) -> "May be slow • memory pressure likely"
+                            else -> "Not recommended • likely to run out of memory"
+                        }
+                        val fitColor = when {
+                            model.sizeBytes <= 0 -> Color(0xFFE6B45C)
+                            estimatedPeak <= deviceRamGb * 0.42 -> Color(0xFF8DD6A8)
+                            estimatedPeak <= deviceRamGb * 0.68 -> Color(0xFFE6B45C)
+                            else -> Color(0xFFFF8A80)
+                        }
+                        Surface(color = Color(0xFF202833), shape = RoundedCornerShape(12.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF34465B))) {
+                            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(model.repoId, fontWeight = FontWeight.SemiBold, color = Color.White, fontSize = 13.sp)
+                                Text(model.fileName, color = Color(0xFF9CC7FF), fontSize = 11.sp)
+                                Text(if (model.sizeBytes > 0) "File size: ${"%.2f".format(sizeGb)} GB" else "File size: not reported",
+                                    color = Color(0xFFB8C5D5), fontSize = 11.sp)
+                                if (model.description.isNotBlank()) Text(model.description,
+                                    color = Color(0xFFD6DFEA), fontSize = 11.sp, maxLines = 3)
+                                Text("Downloads: ${model.downloads} • Likes: ${model.likes}",
+                                    color = Color.Gray, fontSize = 10.sp)
+                                Text(fit, color = fitColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Estimate only: actual RAM also depends on context length and Android background memory.",
+                                    color = Color.Gray, fontSize = 9.sp)
+                                Button(onClick = { onDownload(model) }, modifier = Modifier.fillMaxWidth(),
+                                    enabled = model.sizeBytes > 0 && estimatedPeak <= deviceRamGb * 0.68) {
+                                    Text("Download & install")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
 
 @Composable
 private fun ModelSwitcher(

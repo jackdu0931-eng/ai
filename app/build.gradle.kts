@@ -11,7 +11,9 @@ android {
 
     defaultConfig {
         applicationId = "com.localai.chat"
-        minSdk = 26
+        // Vulkan 1.1 entry points (including vkGetPhysicalDeviceFeatures2) are linked by ggml-vulkan.
+        // Android 10 / API 29 is the minimum platform level for Vulkan 1.1.
+        minSdk = 29
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"

@@ -45,7 +45,9 @@ Java_com_localai_chat_NativeLlama_loadModelNative(JNIEnv* env, jobject, jstring 
     const char* path = env->GetStringUTFChars(path_string, nullptr);
     if (!path) return JNI_FALSE;
     llama_model_params mp = llama_model_default_params();
-    mp.n_gpu_layers = 0;
+    // Experimental Vulkan build: offload a conservative 20 layers to the GPU.
+    // Set to 0 here to force CPU-only inference if the device driver is unstable.
+    mp.n_gpu_layers = 20;
     g_model = llama_model_load_from_file(path, mp);
     env->ReleaseStringUTFChars(path_string, path);
     if (!g_model) { LOGE("Model load failed"); return JNI_FALSE; }
