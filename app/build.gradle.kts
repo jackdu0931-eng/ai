@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.chaquo.python")
 }
 
 android {
@@ -32,6 +33,12 @@ android {
         cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" }
     }
     packaging { jniLibs { useLegacyPackaging = false } }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.11"
+    }
 }
 
 dependencies {

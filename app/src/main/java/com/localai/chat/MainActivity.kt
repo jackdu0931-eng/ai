@@ -153,6 +153,9 @@ class MainActivity : ComponentActivity() {
         if (uri != null) importDocument(uri)
     }
     private var pendingPdfBytes: ByteArray? = null
+    private var pendingPythonDocument: File? = null
+    private val documentEngine by lazy { PythonDocumentEngine(applicationContext) }
+
     private val pdfCreator = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val bytes = pendingPdfBytes
         pendingPdfBytes = null
@@ -164,6 +167,18 @@ class MainActivity : ComponentActivity() {
              .onFailure { Toast.makeText(this, "PDF save failed: ${it.message}", Toast.LENGTH_LONG).show() }
         }
     }
+
+    private val docxCreator = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    ) { uri -> copyPendingPythonDocument(uri) }
+
+    private val xlsxCreator = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ) { uri -> copyPendingPythonDocument(uri) }
+
+    private val csvCreator = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri -> copyPendingPythonDocument(uri) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -523,6 +538,10 @@ class MainActivity : ComponentActivity() {
         val docsForPrompt = attachedDocuments.toList()
         val webForPrompt = webSearchEnabled
         val customSystemPrompt = systemPrompt.trim().ifBlank { DEFAULT_SYSTEM_PROMPT }
+        val wantsDocument = Regex(
+            """\b(create|generate|export|save|make|download)\b.*\b(pdf|docx|word|xlsx|excel|csv|document|file|report|assignment)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(q)
         chat.add(ChatMessage(q, true)); busy = true
         liveOutput = ""; liveThinkingSummary = ""; streamingTokens = 0
         prefillTokensPerSecond = 0; tokensPerSecond = 0
@@ -547,6 +566,27 @@ class MainActivity : ComponentActivity() {
                     // The GGUF's embedded chat template is applied by the native llama.cpp layer.
                     val systemText = buildString {
                         append(customSystemPrompt).append("\n\n")
+                        if (wantsDocument) {
+                            append("""
+                                DOCUMENT TOOL:
+                                The user explicitly requested a document file. Return ONLY one valid JSON object,
+                                with no Markdown fences or surrounding prose:
+                                {
+                                  "tool": "create_document",
+                                  "arguments": {
+                                    "format": "pdf",
+                                    "title": "Document title",
+                                    "paragraphs": [],
+                                    "sections": [{"heading": "Introduction", "paragraphs": ["Text"]}],
+                                    "tables": []
+                                  }
+                                }
+                                Supported format values: pdf, docx, xlsx, csv.
+                                Put the complete requested content in paragraphs/sections. For spreadsheet
+                                formats, put data in tables as {"name":"Data","rows":[["Header"],["Value"]]}.
+                                Do not claim the file has been created. Never invent facts, sources or data.
+                                """.trimIndent()).append("\n")
+                        }
                         append("Follow the system instructions while answering the latest user request. Do not invent facts or sources. Do not output role labels, ChatML tokens, or private reasoning. ")
                         when (thinkingLevel) {
                             "Fast" -> append("Be concise and focus on the answer. ")
@@ -628,7 +668,34 @@ class MainActivity : ComponentActivity() {
                 .replace("[OUTPUT_LIMIT_REACHED]", "").replace("[DECODER_ERROR]", "")
                 .replace("[GENERATION_STOPPED]", "").trim()
             val parsed = splitVisibleGeneration(cleanResult)
-            val answer = parsed.answer
+            var answer = parsed.answer
+
+            if (wantsDocument && !stopped && !hitContextLimit && !hitOutputLimit && !decoderError) {
+                val toolArguments = runCatching {
+                    DocumentToolRouter.parse(answer)
+                }.getOrElse {
+                    status = "Document request was invalid: ${it.message}"
+                    null
+                }
+                if (toolArguments != null) {
+                    try {
+                        status = "Creating document offline…"
+                        val generatedFile = documentEngine.createDocument(toolArguments)
+                        savePythonDocument(generatedFile)
+                        answer = if (generatedFile.extension.equals("md", true)) {
+                            "Your PDF is ready. Choose a location in the save dialog."
+                        } else {
+                            "Your ${generatedFile.extension.uppercase()} document is ready. Choose a location in the save dialog."
+                        }
+                    } catch (e: Exception) {
+                        answer = "Document generation failed: ${e.message}"
+                        status = answer
+                    }
+                } else if (answer.contains("\"tool\"") || answer.contains("create_document")) {
+                    answer = "The model returned an invalid document request. Please try again or ask it to generate the document in a simpler structure."
+                }
+            }
+
             promptTokens = result.second
             completionTokens = result.third
             usedTokens = promptTokens + completionTokens
@@ -674,6 +741,59 @@ class MainActivity : ComponentActivity() {
                 }
             }.onFailure {
                 status = "PDF export failed: ${it.message}"
+                Toast.makeText(this@MainActivity, status, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun savePythonDocument(file: File) {
+        when (file.extension.lowercase()) {
+            // Python prepares Markdown; the app's existing offline Chromium renderer
+            // creates the PDF with the same Unicode/table styling as manual PDF export.
+            "md" -> {
+                val markdown = file.readText(Charsets.UTF_8)
+                file.delete()
+                exportPdf(markdown)
+                status = "Preparing PDF save dialog…"
+            }
+            "docx" -> {
+                pendingPythonDocument = file
+                docxCreator.launch(file.name)
+                status = "Choose where to save your Word document."
+            }
+            "xlsx" -> {
+                pendingPythonDocument = file
+                xlsxCreator.launch(file.name)
+                status = "Choose where to save your Excel workbook."
+            }
+            "csv" -> {
+                pendingPythonDocument = file
+                csvCreator.launch(file.name)
+                status = "Choose where to save your CSV file."
+            }
+            else -> error("Unsupported generated file: ${file.extension}")
+        }
+    }
+
+    private fun copyPendingPythonDocument(uri: Uri?) {
+        val source = pendingPythonDocument
+        pendingPythonDocument = null
+        if (uri == null || source == null) return
+
+        lifecycleScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    check(source.isFile && source.length() > 0L) { "Generated file is missing or empty." }
+                    contentResolver.openOutputStream(uri)?.use { output ->
+                        source.inputStream().use { input -> input.copyTo(output) }
+                    } ?: error("Unable to open the selected destination.")
+                }
+            }.onSuccess {
+                source.delete()
+                status = "Document exported successfully."
+                Toast.makeText(this@MainActivity, "Document saved successfully", Toast.LENGTH_LONG).show()
+            }.onFailure {
+                status = "Document export failed: ${it.message}"
                 Toast.makeText(this@MainActivity, status, Toast.LENGTH_LONG).show()
             }
         }
