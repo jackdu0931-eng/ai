@@ -141,6 +141,10 @@ class MainActivity : ComponentActivity() {
     private var cpuThreads by mutableIntStateOf(4)
     private var promptBatchSize by mutableIntStateOf(512)
     private var microBatchSize by mutableIntStateOf(128)
+    private var gpuAcceleration by mutableStateOf(true)
+    private var gpuAutoLayers by mutableStateOf(true)
+    private var gpuLayers by mutableIntStateOf(4)
+    private var loadedGpuConfig by mutableIntStateOf(Int.MIN_VALUE)
     private var temperature by mutableFloatStateOf(0.7f)
     private var topK by mutableIntStateOf(40)
     private var topP by mutableFloatStateOf(0.9f)
@@ -215,6 +219,9 @@ class MainActivity : ComponentActivity() {
         cpuThreads = prefs.getInt("cpu_threads", 4)
         promptBatchSize = prefs.getInt("prompt_batch", 512)
         microBatchSize = prefs.getInt("micro_batch", 128)
+        gpuAcceleration = prefs.getBoolean("gpu_acceleration", true)
+        gpuAutoLayers = prefs.getBoolean("gpu_auto_layers", true)
+        gpuLayers = prefs.getInt("gpu_layers", 4).coerceIn(1, 999)
         temperature = prefs.getFloat("temperature", 0.7f)
         topK = prefs.getInt("top_k", 40)
         topP = prefs.getFloat("top_p", 0.9f)
@@ -251,16 +258,20 @@ class MainActivity : ComponentActivity() {
                     status = status, busy = busy, contextSize = contextSize,
                     thinkingBudget = thinkingBudget, thinkingMode = thinkingMode, historyTurns = historyTurns, systemPrompt = systemPrompt,
                     maxOutputTokens = maxOutputTokens, thinkingLevel = thinkingLevel, cpuThreads = cpuThreads, promptBatchSize = promptBatchSize,
-                    microBatchSize = microBatchSize, temperature = temperature, topK = topK, topP = topP,
+                    microBatchSize = microBatchSize, gpuAcceleration = gpuAcceleration, gpuAutoLayers = gpuAutoLayers, gpuLayers = gpuLayers, temperature = temperature, topK = topK, topP = topP,
                     minP = minP, repeatPenalty = repeatPenalty, recentChats = recentChats, projects = projects,
                     promptTokens = promptTokens, completionTokens = completionTokens, usedTokens = usedTokens,
                     liveOutput = liveOutput, liveThinkingSummary = liveThinkingSummary, streamingTokens = streamingTokens, tokensPerSecond = tokensPerSecond,
-                    contextNeedsReload = ready && (loadedContext != contextSize || loadedCpuThreads != cpuThreads || loadedPromptBatch != promptBatchSize || loadedMicroBatch != microBatchSize),
+                    contextNeedsReload = ready && (loadedContext != contextSize || loadedCpuThreads != cpuThreads || loadedPromptBatch != promptBatchSize || loadedMicroBatch != microBatchSize || loadedGpuConfig != (if (!gpuAcceleration) 0 else if (gpuAutoLayers) -1 else gpuLayers)),
                     pick = { picker.launch(arrayOf("*/*")) },
                     pickDocument = { documentPicker.launch(arrayOf("*/*")) },
                     removeDocument = { name -> attachedDocuments.removeAll { it.name == name } },
                     onWebSearchChange = { enabled -> webSearchEnabled = enabled; prefs.edit().putBoolean("web_search_enabled", enabled).apply() },
                     onSystemPromptChange = { value -> systemPrompt = value; prefs.edit().putString("system_prompt", value).apply() },
+                    onGpuSettingsChange = { enabled, auto, layers ->
+                        gpuAcceleration = enabled; gpuAutoLayers = auto; gpuLayers = layers.coerceIn(1, 999)
+                        prefs.edit().putBoolean("gpu_acceleration", enabled).putBoolean("gpu_auto_layers", auto).putInt("gpu_layers", gpuLayers).apply()
+                    },
                     runTerminal = ::runTerminalCommand,
                     send = ::send, regenerate = ::regenerate, stop = ::stopGeneration, exportPdf = ::exportPdf,
                     onContextChange = { contextSize = it; prefs.edit().putInt("context_size", it).apply() },
@@ -385,9 +396,9 @@ class MainActivity : ComponentActivity() {
         val path = modelPath ?: return
         status = "Loading model with context $contextSize…"
         ready = withContext(Dispatchers.IO) {
-            runCatching { NativeLlama.loadModel(path, contextSize, cpuThreads, promptBatchSize, microBatchSize) }.getOrDefault(false)
+            runCatching { NativeLlama.loadModel(path, contextSize, cpuThreads, promptBatchSize, microBatchSize, if (!gpuAcceleration) 0 else if (gpuAutoLayers) -1 else gpuLayers) }.getOrDefault(false)
         }
-        if (ready) { loadedContext = contextSize; loadedCpuThreads = cpuThreads; loadedPromptBatch = promptBatchSize; loadedMicroBatch = microBatchSize }
+        if (ready) { loadedContext = contextSize; loadedCpuThreads = cpuThreads; loadedPromptBatch = promptBatchSize; loadedMicroBatch = microBatchSize; loadedGpuConfig = if (!gpuAcceleration) 0 else if (gpuAutoLayers) -1 else gpuLayers }
         status = if (ready) "Model ready • context $loadedContext • output cap $maxOutputTokens"
                  else "Could not load model. Confirm it is a valid GGUF."
     }
@@ -850,14 +861,14 @@ private fun ChatUi(
     messages: List<ChatMessage>, ready: Boolean, modelName: String?, status: String,
     documents: List<AttachedDocument>, webSearchEnabled: Boolean, terminalOutput: String, terminalBusy: Boolean,
     busy: Boolean, contextSize: Int, thinkingBudget: Int, thinkingMode: String, historyTurns: Int,
-    maxOutputTokens: Int, thinkingLevel: String, cpuThreads: Int, promptBatchSize: Int, microBatchSize: Int, systemPrompt: String,
+    maxOutputTokens: Int, thinkingLevel: String, cpuThreads: Int, promptBatchSize: Int, microBatchSize: Int, gpuAcceleration: Boolean, gpuAutoLayers: Boolean, gpuLayers: Int, systemPrompt: String,
     modelOptions: List<Pair<String, String>>, onModelSelect: (String, String) -> Unit,
     temperature: Float, topK: Int, topP: Float, minP: Float, repeatPenalty: Float,
     recentChats: List<Pair<String, List<ChatMessage>>>, projects: List<String>,
     promptTokens: Int, completionTokens: Int, usedTokens: Int,
     liveOutput: String, liveThinkingSummary: String, streamingTokens: Int, tokensPerSecond: Int,
     contextNeedsReload: Boolean, pick: () -> Unit, pickDocument: () -> Unit, exportPdf: (String) -> Unit,
-    removeDocument: (String) -> Unit, onWebSearchChange: (Boolean) -> Unit, onSystemPromptChange: (String) -> Unit,
+    removeDocument: (String) -> Unit, onWebSearchChange: (Boolean) -> Unit, onSystemPromptChange: (String) -> Unit, onGpuSettingsChange: (Boolean, Boolean, Int) -> Unit,
     runTerminal: (String) -> Unit, send: (String) -> Unit, regenerate: (Int) -> Unit, stop: () -> Unit,
     onContextChange: (Int) -> Unit, onBudgetChange: (Int) -> Unit,
     onThinkingModeChange: (String) -> Unit, onThinkingLevelChange: (String) -> Unit, onHistoryChange: (Int) -> Unit,
@@ -1185,6 +1196,30 @@ private fun ChatUi(
                     TextButton(onClick = { onSystemPromptChange(DEFAULT_SYSTEM_PROMPT) }) { Text("Restore default prompt") }
                     Divider()
                     Text("PERFORMANCE", color = Color(0xFF9CC7FF), fontWeight = FontWeight.Bold)
+                    Text("GPU ACCELERATION", color = Color(0xFF9CC7FF), fontWeight = FontWeight.Bold)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Enable GPU acceleration")
+                            Text("Uses Vulkan when supported by the device.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        }
+                        Switch(checked = gpuAcceleration, onCheckedChange = { onGpuSettingsChange(it, gpuAutoLayers, gpuLayers) })
+                    }
+                    if (gpuAcceleration) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Automatic GPU layers")
+                                Text("Let llama.cpp request all available model layers.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                            }
+                            Switch(checked = gpuAutoLayers, onCheckedChange = { onGpuSettingsChange(gpuAcceleration, it, gpuLayers) })
+                        }
+                        if (!gpuAutoLayers) {
+                            OutlinedTextField(value = gpuLayers.toString(), onValueChange = { value ->
+                                value.toIntOrNull()?.takeIf { it in 1..999 }?.let { onGpuSettingsChange(gpuAcceleration, false, it) }
+                            }, label = { Text("GPU offloading layers") }, supportingText = { Text("Enter a number, e.g. 4, 8, or 20.") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    Text("GPU settings are applied when the model is loaded. Automatic mode may still fail if device memory is insufficient.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    Divider()
                     SettingDropdown("CPU threads", cpuThreads, (1..8).toList(), {
                         onAdvancedSettingsChange(maxOutputTokens, it, promptBatchSize, microBatchSize, temperature, topK, topP, minP, repeatPenalty)
                     })
