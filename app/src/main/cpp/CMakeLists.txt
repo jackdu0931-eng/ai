@@ -42,6 +42,20 @@ file(WRITE "${_spirv_headers_package_dir}/SPIRV-HeadersConfig.cmake"
     "# SPIRV-Headers target is provided by FetchContent in the parent project.\\n")
 set(SPIRV-Headers_DIR "${_spirv_headers_package_dir}" CACHE PATH
     "SPIRV-Headers package supplied by FetchContent" FORCE)
+
+# Vulkan-Hpp (vulkan/vulkan.hpp) is not included in the Android NDK's
+# Vulkan C headers, but current ggml-vulkan sources include it directly.
+set(VULKAN_HEADERS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+set(VULKAN_HEADERS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(VULKAN_HEADERS_ENABLE_MODULE OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(vulkan_headers
+    GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+    GIT_TAG main
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(vulkan_headers)
+# Make Vulkan-Hpp headers visible to ggml-vulkan while retaining the NDK's
+# Vulkan loader library selected by find_package(Vulkan).
+include_directories("${vulkan_headers_SOURCE_DIR}/include")
 FetchContent_Declare(llama_cpp
     GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
     GIT_TAG master
