@@ -1,0 +1,43 @@
+name: Android debug build
+
+on:
+  push:
+    branches:
+      - feature/offline-document-tools
+  pull_request:
+    branches:
+      - main
+      - feature/offline-document-tools
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Build debug APK
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon :app:assembleDebug
+          else
+            echo "Gradle wrapper is missing from this repository."
+            exit 1
+          fi
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalAI-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
