@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,39 +70,42 @@ private data class ChatMessage(val text: String, val user: Boolean, val thinking
 private data class AttachedDocument(val name: String, val text: String)
 private data class VisibleGeneration(val summary: String, val answer: String)
 
-/** Hide private <think> scratchpad; show only concise user-facing <summary> and <answer>. */
+/** Extract model-emitted reasoning tags for an optional, collapsible UI panel. */
 private fun splitVisibleGeneration(raw: String): VisibleGeneration {
+    val tags = listOf("<think>" to "</think>", "<analysis>" to "</analysis>", "<reasoning>" to "</reasoning>")
     var visible = raw
-    val thinkStart = visible.indexOf("<think>")
-    if (thinkStart >= 0) {
-        val thinkEnd = visible.indexOf("</think>", thinkStart + 7)
-        if (thinkEnd < 0) return VisibleGeneration("", "")
-        visible = visible.substring(thinkEnd + 8)
-    } else {
-        visible = visible.replace("</think>", "")
+    var thinking = ""
+    val opening = tags.mapNotNull { (open, close) ->
+        val index = raw.indexOf(open)
+        if (index >= 0) Triple(index, open, close) else null
+    }.minByOrNull { it.first }
+
+    if (opening != null) {
+        val (index, open, close) = opening
+        val bodyStart = index + open.length
+        val bodyEnd = raw.indexOf(close, bodyStart)
+        if (bodyEnd < 0) return VisibleGeneration(raw.substring(bodyStart).trim(), "")
+        thinking = raw.substring(bodyStart, bodyEnd).trim()
+        visible = raw.substring(bodyEnd + close.length)
     }
+
     val summaryStart = visible.indexOf("<summary>")
     if (summaryStart >= 0) {
-        val contentStart = summaryStart + "<summary>".length
-        val summaryEnd = visible.indexOf("</summary>", contentStart)
-        if (summaryEnd < 0) return VisibleGeneration(visible.substring(contentStart).trim(), "")
-        val summary = visible.substring(contentStart, summaryEnd).trim()
-        val rest = visible.substring(summaryEnd + "</summary>".length)
-        val answerStart = rest.indexOf("<answer>")
-        val answer = if (answerStart >= 0) {
-            val body = rest.substring(answerStart + "<answer>".length)
-            val end = body.indexOf("</answer>")
-            if (end >= 0) body.substring(0, end).trim() else body.trim()
-        } else rest.replace("</answer>", "").trim()
-        return VisibleGeneration(summary, answer)
+        val bodyStart = summaryStart + "<summary>".length
+        val summaryEnd = visible.indexOf("</summary>", bodyStart)
+        if (summaryEnd < 0) {
+            thinking = listOf(thinking, visible.substring(bodyStart).trim()).filter { it.isNotBlank() }.joinToString("\n\n")
+            return VisibleGeneration(thinking, "")
+        }
+        thinking = listOf(thinking, visible.substring(bodyStart, summaryEnd).trim()).filter { it.isNotBlank() }.joinToString("\n\n")
+        visible = visible.substring(summaryEnd + "</summary>".length)
     }
+
     val answerStart = visible.indexOf("<answer>")
-    if (answerStart >= 0) {
-        val body = visible.substring(answerStart + "<answer>".length)
-        val end = body.indexOf("</answer>")
-        return VisibleGeneration("", if (end >= 0) body.substring(0, end).trim() else body.trim())
-    }
-    return VisibleGeneration("", visible.trim())
+    if (answerStart >= 0) visible = visible.substring(answerStart + "<answer>".length)
+    visible = visible.replace("</answer>", "").replace("</think>", "")
+        .replace("</analysis>", "").replace("</reasoning>", "").trim()
+    return VisibleGeneration(thinking, visible)
 }
 
 class MainActivity : ComponentActivity() {
@@ -242,7 +246,7 @@ class MainActivity : ComponentActivity() {
                     onWebSearchChange = { enabled -> webSearchEnabled = enabled; prefs.edit().putBoolean("web_search_enabled", enabled).apply() },
                     onSystemPromptChange = { value -> systemPrompt = value; prefs.edit().putString("system_prompt", value).apply() },
                     runTerminal = ::runTerminalCommand,
-                    send = ::send, stop = ::stopGeneration, exportPdf = ::exportPdf,
+                    send = ::send, regenerate = ::regenerate, stop = ::stopGeneration, exportPdf = ::exportPdf,
                     onContextChange = { contextSize = it; prefs.edit().putInt("context_size", it).apply() },
                     onBudgetChange = {
                         thinkingBudget = it
@@ -532,19 +536,24 @@ class MainActivity : ComponentActivity() {
         return explicitLookup.containsMatchIn(q) || freshness.containsMatchIn(q)
     }
 
-    private fun send(text: String) {
+    private fun send(text: String, regenerateIndex: Int? = null) {
         val q = text.trim()
         if (q.isEmpty() || busy) return
         if (!ready) { status = "Load a GGUF model first."; return }
-        val docsForPrompt = attachedDocuments.toList()
+        if (regenerateIndex != null) {
+            val targetUserIndex = (regenerateIndex - 1 downTo 0).firstOrNull { chat[it].user } ?: return
+            // Preserve the original user prompt and attachments; discard this answer and later turns.
+            while (chat.size > targetUserIndex + 1) chat.removeAt(chat.lastIndex)
+        } else {
+            chat.add(ChatMessage(q, true, attachments = attachedDocuments.toList()))
+            attachedDocuments.clear()
+        }
         val webForPrompt = webSearchEnabled
         val customSystemPrompt = systemPrompt.trim().ifBlank { DEFAULT_SYSTEM_PROMPT }
         val wantsDocument = Regex(
             """\b(create|generate|export|save|make|download)\b.*\b(pdf|docx|word|xlsx|excel|csv|document|file|report|assignment)\b""",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(q)
-        chat.add(ChatMessage(q, true, attachments = docsForPrompt))
-        attachedDocuments.clear()
         busy = true
         liveOutput = ""; liveThinkingSummary = ""; streamingTokens = 0
         prefillTokensPerSecond = 0; tokensPerSecond = 0
@@ -705,9 +714,7 @@ class MainActivity : ComponentActivity() {
             completionTokens = result.third
             usedTokens = promptTokens + completionTokens
             if (answer.isNotBlank() || parsed.summary.isNotBlank()) {
-                val panelSummary = if (thinkingMode == "Off") "" else parsed.summary.trim().ifBlank {
-                    "This model did not return a separate explanation for this response."
-                }
+                val panelSummary = if (thinkingMode == "Off") "" else parsed.summary.trim()
                 chat.add(ChatMessage(answer.trim(), false, panelSummary))
             } else if (hitContextLimit || hitOutputLimit || decoderError) {
                 chat.add(ChatMessage(
@@ -728,6 +735,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+
+    private fun regenerate(index: Int) {
+        if (busy || index !in chat.indices || chat[index].user) return
+        val userIndex = (index - 1 downTo 0).firstOrNull { chat[it].user } ?: return
+        send(chat[userIndex].text, index)
+    }
 
     private fun exportPdf(markdown: String) {
         if (markdown.isBlank()) return
@@ -829,7 +842,7 @@ private fun ChatUi(
     liveOutput: String, liveThinkingSummary: String, streamingTokens: Int, tokensPerSecond: Int,
     contextNeedsReload: Boolean, pick: () -> Unit, pickDocument: () -> Unit, exportPdf: (String) -> Unit,
     removeDocument: (String) -> Unit, onWebSearchChange: (Boolean) -> Unit, onSystemPromptChange: (String) -> Unit,
-    runTerminal: (String) -> Unit, send: (String) -> Unit, stop: () -> Unit,
+    runTerminal: (String) -> Unit, send: (String) -> Unit, regenerate: (Int) -> Unit, stop: () -> Unit,
     onContextChange: (Int) -> Unit, onBudgetChange: (Int) -> Unit,
     onThinkingModeChange: (String) -> Unit, onThinkingLevelChange: (String) -> Unit, onHistoryChange: (Int) -> Unit,
     onAdvancedSettingsChange: (Int, Int, Int, Int, Float, Int, Float, Float, Float) -> Unit,
@@ -928,11 +941,11 @@ private fun ChatUi(
                 }
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = scroll, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(messages) { msg ->
+                    itemsIndexed(messages) { messageIndex, msg ->
                         Column(Modifier.fillMaxWidth(), horizontalAlignment = if (msg.user) Alignment.End else Alignment.Start,
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (!msg.user && msg.thinkingSummary.isNotBlank()) {
-                                var summaryExpanded by remember(msg.thinkingSummary) { mutableStateOf(true) }
+                                var summaryExpanded by remember(msg.thinkingSummary) { mutableStateOf(false) }
                                 Surface(
                                     Modifier.fillMaxWidth(0.88f).clickable { summaryExpanded = !summaryExpanded },
                                     shape = RoundedCornerShape(14.dp), color = Color(0xFF202B38),
@@ -940,7 +953,7 @@ private fun ChatUi(
                                 ) {
                                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text("Thinking summary", color = Color(0xFF9CC7FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                            Text("Thinking", color = Color(0xFF9CC7FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                             Text(if (summaryExpanded) "Hide ▲" else "Show ▼", color = Color(0xFF9BA8B8), fontSize = 10.sp)
                                         }
                                         if (summaryExpanded) Text(msg.thinkingSummary, color = Color(0xFFD6DFEA), fontSize = 13.sp)
@@ -1006,6 +1019,9 @@ private fun ChatUi(
                                         TextButton(onClick = { clipboard.setText(AnnotatedString(msg.text)) }) {
                                             Text("⧉  Copy", color = Color(0xFF9BA8B8), fontSize = 12.sp)
                                         }
+                                        TextButton(onClick = { regenerate(messageIndex) }, enabled = !busy) {
+                                            Text("↻  Regenerate", color = Color(0xFF9BA8B8), fontSize = 12.sp)
+                                        }
                                     }
                                 }
                             }
@@ -1025,7 +1041,7 @@ private fun ChatUi(
                                 Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = Color(0xFF202B38),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF34465B))) {
                                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("Thinking summary", color = Color(0xFF9CC7FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Thinking", color = Color(0xFF9CC7FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         Text(
                                             liveThinkingSummary.ifBlank { "Preparing a concise explanation…" },
                                             color = Color(0xFFD6DFEA), fontSize = 13.sp
