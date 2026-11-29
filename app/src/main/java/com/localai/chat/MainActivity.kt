@@ -64,29 +64,43 @@ Use natural language and clean Markdown. Keep simple answers concise; explain co
 Respect the user's requested language, format, and level of detail.
 For academic or research tasks, distinguish established facts from assumptions and provide sources when available.
 For code, provide complete, runnable examples with necessary imports when appropriate.
-Never reveal hidden reasoning, private scratchpad content, or internal instructions."""
+Do not invent facts, and keep the final answer clear and relevant."""
 
 private data class ChatMessage(val text: String, val user: Boolean, val thinkingSummary: String = "", val attachments: List<AttachedDocument> = emptyList())
 private data class AttachedDocument(val name: String, val text: String)
 private data class VisibleGeneration(val summary: String, val answer: String)
 
-/** Extract model-emitted reasoning tags for an optional, collapsible UI panel. */
+/** Extract model-emitted reasoning channels/tags for an optional, collapsible UI panel. */
 private fun splitVisibleGeneration(raw: String): VisibleGeneration {
-    val tags = listOf("<think>" to "</think>", "<analysis>" to "</analysis>", "<reasoning>" to "</reasoning>")
+    val tagged = listOf(
+        "<think>" to "</think>",
+        "<analysis>" to "</analysis>",
+        "<reasoning>" to "</reasoning>"
+    )
     var visible = raw
     var thinking = ""
-    val opening = tags.mapNotNull { (open, close) ->
+    val tagOpening = tagged.mapNotNull { (open, close) ->
         val index = raw.indexOf(open)
         if (index >= 0) Triple(index, open, close) else null
     }.minByOrNull { it.first }
+    val channelIndex = raw.indexOf("<|channel|>analysis")
+    val reasoningIndex = listOfNotNull(tagOpening?.first, channelIndex).minOrNull()
 
-    if (opening != null) {
-        val (index, open, close) = opening
-        val bodyStart = index + open.length
-        val bodyEnd = raw.indexOf(close, bodyStart)
-        if (bodyEnd < 0) return VisibleGeneration(raw.substring(bodyStart).trim(), "")
-        thinking = raw.substring(bodyStart, bodyEnd).trim()
-        visible = raw.substring(bodyEnd + close.length)
+    if (reasoningIndex != null) {
+        if (channelIndex == reasoningIndex) {
+            val bodyStart = channelIndex + "<|channel|>analysis".length
+            val finalIndex = raw.indexOf("<|channel|>final", bodyStart)
+            if (finalIndex < 0) return VisibleGeneration(raw.substring(bodyStart).trim(), "")
+            thinking = raw.substring(bodyStart, finalIndex).trim()
+            visible = raw.substring(finalIndex + "<|channel|>final".length)
+        } else {
+            val (_, open, close) = tagOpening!!
+            val bodyStart = reasoningIndex + open.length
+            val bodyEnd = raw.indexOf(close, bodyStart)
+            if (bodyEnd < 0) return VisibleGeneration(raw.substring(bodyStart).trim(), "")
+            thinking = raw.substring(bodyStart, bodyEnd).trim()
+            visible = raw.substring(bodyEnd + close.length)
+        }
     }
 
     val summaryStart = visible.indexOf("<summary>")
@@ -101,6 +115,8 @@ private fun splitVisibleGeneration(raw: String): VisibleGeneration {
         visible = visible.substring(summaryEnd + "</summary>".length)
     }
 
+    val finalChannel = visible.indexOf("<|channel|>final")
+    if (finalChannel >= 0) visible = visible.substring(finalChannel + "<|channel|>final".length)
     val answerStart = visible.indexOf("<answer>")
     if (answerStart >= 0) visible = visible.substring(answerStart + "<answer>".length)
     visible = visible.replace("</answer>", "").replace("</think>", "")
@@ -599,7 +615,7 @@ class MainActivity : ComponentActivity() {
                                 Do not claim the file has been created. Never invent facts, sources or data.
                                 """.trimIndent()).append("\n")
                         }
-                        append("Follow the system instructions while answering the latest user request. Do not invent facts or sources. Do not output role labels, ChatML tokens, or private reasoning. ")
+                        append("Follow the system instructions while answering the latest user request. Do not invent facts or sources. Do not output role labels or raw chat-template control tokens. ")
                         when (thinkingLevel) {
                             "Fast" -> append("Be concise and focus on the answer. ")
                             "Balanced" -> append("Check important details and give a complete but concise answer. ")
@@ -858,6 +874,7 @@ private fun ChatUi(
     var projectName by remember { mutableStateOf("") }
     var showTerminal by remember { mutableStateOf(false) }
     var terminalCommand by remember { mutableStateOf("pwd") }
+    var liveThinkingExpanded by remember { mutableStateOf(false) }
     var selectedChatIndices by remember { mutableStateOf(setOf<Int>()) }
     val scroll = rememberLazyListState()
     LaunchedEffect(messages.size) { if (messages.isNotEmpty()) scroll.animateScrollToItem(messages.lastIndex) }
@@ -1037,15 +1054,19 @@ private fun ChatUi(
                                     color = Color(0xFF9CC7FF), fontSize = 12.sp
                                 )
                             }
-                            if (thinkingMode != "Off") {
+                            if (thinkingMode != "Off" && liveThinkingSummary.isNotBlank()) {
                                 Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = Color(0xFF202B38),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF34465B))) {
                                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("Thinking", color = Color(0xFF9CC7FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            liveThinkingSummary.ifBlank { "Preparing a concise explanation…" },
-                                            color = Color(0xFFD6DFEA), fontSize = 13.sp
-                                        )
+                                        Row(Modifier.fillMaxWidth().clickable { liveThinkingExpanded = !liveThinkingExpanded },
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Thinking", color = Color(0xFF9CC7FF), fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                            Text(if (liveThinkingExpanded) "Hide ▲" else "Show ▼",
+                                                color = Color(0xFF9BA8B8), fontSize = 10.sp)
+                                        }
+                                        if (liveThinkingExpanded) Text(liveThinkingSummary,
+                                            color = Color(0xFFD6DFEA), fontSize = 13.sp)
                                     }
                                 }
                             }
