@@ -36,8 +36,8 @@ def _parse_markdown(markdown, fallback_title):
         value = value.strip()
         value = re.sub(r"^\s*[-*+]\s+", "• ", value)
         value = re.sub(r"^\s*\d+[.)]\s+", "• ", value)
-        value = re.sub(r"\\*\\*(.*?)\\*\\*", r"\1", value)
-        value = re.sub(r"(?<!\\*)\\*(?!\\*)(.*?)\\*(?!\\*)", r"\1", value)
+        value = re.sub(r"\*\*(.*?)\*\*", r"\1", value)
+        value = re.sub(r"(?<!\*)\*(?!\*)(.*?)\*(?!\*)", r"\1", value)
         value = re.sub(r"`{1,3}(.*?)`{1,3}", r"\1", value)
         return value.strip()
 
