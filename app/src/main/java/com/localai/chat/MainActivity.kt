@@ -1023,7 +1023,7 @@ private fun ChatUi(
                     if (messages.isNotEmpty()) {
                         Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                             TextButton(onClick = { }, modifier = Modifier.fillMaxWidth()) {
-                                Text("●  ${chatTitle(messages)}", maxLines = 1, color = Color(0xFF8DD6A8))
+                                Text("●  ${messages.firstOrNull { it.user }?.text?.lineSequence()?.firstOrNull()?.take(42) ?: "New chat"}", maxLines = 1, color = Color(0xFF8DD6A8))
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 TextButton(onClick = { exportChatHtml(messages) }) { Text("HTML", fontSize = 10.sp) }
