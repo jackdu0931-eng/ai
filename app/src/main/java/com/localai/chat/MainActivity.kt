@@ -683,23 +683,12 @@ class MainActivity : ComponentActivity() {
                         append(customSystemPrompt).append("\n\n")
                         if (wantsDocument) {
                             append("""
-                                DOCUMENT TOOL:
-                                The user explicitly requested a document file. Return ONLY one valid JSON object,
-                                with no Markdown fences or surrounding prose:
-                                {
-                                  "tool": "create_document",
-                                  "arguments": {
-                                    "format": "pdf",
-                                    "title": "Document title",
-                                    "paragraphs": [],
-                                    "sections": [{"heading": "Introduction", "paragraphs": ["Text"]}],
-                                    "tables": []
-                                  }
-                                }
-                                Supported format values: pdf, docx, xlsx, csv.
-                                Put the complete requested content in paragraphs/sections. For spreadsheet
-                                formats, put data in tables as {"name":"Data","rows":[["Header"],["Value"]]}.
-                                Do not claim the file has been created. Never invent facts, sources or data.
+                                DOCUMENT CONTENT MODE:
+                                The app will create the requested file after you answer. You are responsible ONLY
+                                for writing the complete document content. Do NOT say that you are a text-only model.
+                                Do NOT claim to create, attach, save, or export a file. Do NOT emit tool-call JSON.
+                                Write the actual requested document in clean Markdown with a clear title, headings,
+                                paragraphs, and tables where useful. Be accurate; do not invent facts or sources.
                                 """.trimIndent()).append("\n")
                         }
                         append("Follow the system instructions while answering the latest user request. Do not invent facts or sources. Do not output role labels or raw chat-template control tokens. ")
@@ -794,28 +783,31 @@ class MainActivity : ComponentActivity() {
             var answer = parsed.answer
 
             if (wantsDocument && !stopped && !hitContextLimit && !hitOutputLimit && !decoderError) {
-                val toolArguments = runCatching {
-                    DocumentToolRouter.parse(answer)
-                }.getOrElse {
-                    status = "Document request was invalid: ${it.message}"
-                    null
-                }
-                if (toolArguments != null) {
-                    try {
-                        status = "Creating document offline…"
-                        val generatedFile = documentEngine.createDocument(toolArguments)
-                        savePythonDocument(generatedFile)
-                        answer = if (generatedFile.extension.equals("md", true)) {
-                            "Your PDF is ready. Choose a location in the save dialog."
-                        } else {
-                            "Your ${generatedFile.extension.uppercase()} document is ready. Choose a location in the save dialog."
+                val toolArguments = runCatching { DocumentToolRouter.parse(answer) }.getOrNull()
+                try {
+                    status = "Creating document offline…"
+                    val args = toolArguments ?: org.json.JSONObject().apply {
+                        val format = when {
+                            Regex("""\\b(docx|word)\\b""", RegexOption.IGNORE_CASE).containsMatchIn(q) -> "docx"
+                            Regex("""\\b(xlsx|excel|spreadsheet)\\b""", RegexOption.IGNORE_CASE).containsMatchIn(q) -> "xlsx"
+                            Regex("""\\bcsv\\b""", RegexOption.IGNORE_CASE).containsMatchIn(q) -> "csv"
+                            else -> "pdf"
                         }
-                    } catch (e: Exception) {
-                        answer = "Document generation failed: ${e.message}"
-                        status = answer
+                        put("format", format)
+                        put("title", q.replace(Regex("""(?i)\\b(create|generate|make|export|save|download|a|an|the|as|into|to|pdf|docx|word|document|file)\\b"""), " ").trim().take(100).ifBlank { "LocalAI Document" })
+                        val paragraphs = org.json.JSONArray()
+                        answer.lines().map { it.trim() }.filter { it.isNotBlank() }.forEach { paragraphs.put(it) }
+                        if (paragraphs.length() == 0) paragraphs.put(answer)
+                        put("paragraphs", paragraphs)
+                        put("sections", org.json.JSONArray())
+                        put("tables", org.json.JSONArray())
                     }
-                } else if (answer.contains("\"tool\"") || answer.contains("create_document")) {
-                    answer = "The model returned an invalid document request. Please try again or ask it to generate the document in a simpler structure."
+                    val generatedFile = documentEngine.createDocument(args)
+                    savePythonDocument(generatedFile)
+                    answer = "Your ${generatedFile.extension.uppercase()} document is ready. Choose a location in the save dialog."
+                } catch (e: Exception) {
+                    answer = "Document generation failed: ${e.message ?: e.javaClass.simpleName}"
+                    status = answer
                 }
             }
 
