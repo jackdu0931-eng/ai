@@ -227,16 +227,174 @@ def _make_xlsx(path, title, tables):
             z.writestr(name, content)
 
 
+
+def _make_pdf(path, title, paragraphs, sections, tables):
+    """Create a real PDF from Python using Android's offline PdfDocument API.
+
+    Android's system font fallback provides Unicode glyphs available on the device.
+    This implementation paginates text and simple tables without network access.
+    """
+    from android.graphics import Paint, Typeface, Color
+    from android.graphics.pdf import PdfDocument
+    from java.io import FileOutputStream
+
+    page_width, page_height = 595, 842  # A4 points
+    left, right, top, bottom = 48, 48, 62, 52
+    usable = page_width - left - right
+    document = PdfDocument()
+    page_number = 0
+    page = None
+    canvas = None
+    y = top
+
+    body = Paint(Paint.ANTI_ALIAS_FLAG)
+    body.setColor(Color.rgb(39, 51, 67))
+    body.setTextSize(10.5)
+    body.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL))
+
+    heading = Paint(Paint.ANTI_ALIAS_FLAG)
+    heading.setColor(Color.rgb(24, 65, 108))
+    heading.setTextSize(16)
+    heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+
+    title_paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    title_paint.setColor(Color.rgb(255, 255, 255))
+    title_paint.setTextSize(23)
+    title_paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
+
+    small = Paint(Paint.ANTI_ALIAS_FLAG)
+    small.setColor(Color.rgb(105, 119, 137))
+    small.setTextSize(8)
+
+    def start_page():
+        nonlocal page_number, page, canvas, y
+        page_number += 1
+        info = PdfDocument.PageInfo.Builder(page_width, page_height, page_number).create()
+        page = document.startPage(info)
+        canvas = page.getCanvas()
+        canvas.drawColor(Color.WHITE)
+        canvas.drawRect(0, 0, page_width, 112, Paint(Paint.ANTI_ALIAS_FLAG))
+        cover = Paint(Paint.ANTI_ALIAS_FLAG)
+        cover.setColor(Color.rgb(24, 57, 91))
+        canvas.drawRect(0, 0, page_width, 112, cover)
+        y = top + 8
+
+    def finish_page():
+        if page is None:
+            return
+        canvas.drawLine(left, page_height - 35, page_width - right, page_height - 35, small)
+        canvas.drawText("LOCAL AI · OFFLINE DOCUMENT", left, page_height - 22, small)
+        label = "Page %d" % page_number
+        canvas.drawText(label, page_width - right - small.measureText(label), page_height - 22, small)
+        document.finishPage(page)
+
+    def ensure_space(height):
+        nonlocal y
+        if y + height > page_height - bottom:
+            finish_page()
+            start_page()
+
+    def wrap(text, paint, max_width):
+        text = _text(text)
+        if not text:
+            return [""]
+        result = []
+        for paragraph in text.splitlines() or [""]:
+            words = paragraph.split()
+            if not words:
+                result.append("")
+                continue
+            line = ""
+            for word in words:
+                candidate = word if not line else line + " " + word
+                if line and paint.measureText(candidate) > max_width:
+                    result.append(line)
+                    line = word
+                else:
+                    line = candidate
+                # Split unusually long tokens so they cannot run off the page.
+                while paint.measureText(line) > max_width and len(line) > 1:
+                    cut = max(1, int(len(line) * max_width / max(paint.measureText(line), 1)))
+                    result.append(line[:cut])
+                    line = line[cut:]
+            if line:
+                result.append(line)
+        return result
+
+    def draw_lines(text, paint, line_height=15, indent=0):
+        nonlocal y
+        lines = wrap(text, paint, usable - indent)
+        ensure_space(len(lines) * line_height + 4)
+        for line in lines:
+            canvas.drawText(line, left + indent, y, paint)
+            y += line_height
+        y += 4
+
+    try:
+        start_page()
+        # Title is displayed in the dark cover header.
+        title_lines = wrap(title, title_paint, usable)
+        title_y = 55
+        for line in title_lines[:2]:
+            canvas.drawText(line, left, title_y, title_paint)
+            title_y += 28
+        y = 140
+
+        for paragraph in paragraphs:
+            draw_lines(paragraph, body, 16)
+        for section in sections:
+            ensure_space(34)
+            draw_lines(section.get("heading", "Section"), heading, 22)
+            for paragraph in section.get("paragraphs", []):
+                draw_lines(paragraph, body, 16)
+
+        for table in tables:
+            rows = table.get("rows", [])
+            if not rows:
+                continue
+            columns = max(1, max(len(row) for row in rows))
+            col_width = usable / columns
+            cell_paint = Paint(body)
+            cell_paint.setTextSize(8)
+            for row_index, row in enumerate(rows):
+                values = list(row) + [""] * (columns - len(row))
+                wrapped = [wrap(value, cell_paint, max(20, col_width - 10)) for value in values]
+                row_height = max(22, max(len(lines) for lines in wrapped) * 11 + 10)
+                ensure_space(row_height)
+                bg = Paint(Paint.ANTI_ALIAS_FLAG)
+                bg.setColor(Color.rgb(229, 239, 249) if row_index == 0 else
+                            (Color.rgb(246, 249, 252) if row_index % 2 == 0 else Color.WHITE))
+                canvas.drawRect(left, y - 12, page_width - right, y - 12 + row_height, bg)
+                border = Paint(Paint.ANTI_ALIAS_FLAG)
+                border.setColor(Color.rgb(210, 221, 233))
+                border.setStyle(Paint.Style.STROKE)
+                for col, lines in enumerate(wrapped):
+                    x = left + col * col_width + 4
+                    for line_index, line in enumerate(lines):
+                        canvas.drawText(line, x, y + line_index * 11, cell_paint)
+                    canvas.drawRect(left + col * col_width, y - 12,
+                                    left + (col + 1) * col_width, y - 12 + row_height, border)
+                y += row_height
+            y += 14
+
+        finish_page()
+        stream = FileOutputStream(str(path))
+        try:
+            document.writeTo(stream)
+            stream.flush()
+        finally:
+            stream.close()
+    finally:
+        document.close()
+
 def create_document(request_json):
     data = json.loads(request_json)
     fmt, title, paragraphs, sections, tables = _normalise(data)
     filename = _safe_name(title)
 
     if fmt == "pdf":
-        # The app's existing offline Chromium/PdfDocument renderer creates the PDF.
-        # Python prepares Markdown so PDF typography, tables and Unicode remain native.
-        path = OUTPUT / (filename + ".md")
-        path.write_text(_markdown(title, paragraphs, sections, tables), encoding="utf-8")
+        path = OUTPUT / (filename + ".pdf")
+        _make_pdf(path, title, paragraphs, sections, tables)
     elif fmt == "docx":
         path = OUTPUT / (filename + ".docx")
         _make_docx(path, title, paragraphs, sections, tables)
