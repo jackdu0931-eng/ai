@@ -788,13 +788,13 @@ class MainActivity : ComponentActivity() {
                     status = "Creating document offline…"
                     val args = toolArguments ?: org.json.JSONObject().apply {
                         val format = when {
-                            Regex("""\\b(docx|word)\\b""", RegexOption.IGNORE_CASE).containsMatchIn(q) -> "docx"
-                            Regex("""\\b(xlsx|excel|spreadsheet)\\b""", RegexOption.IGNORE_CASE).containsMatchIn(q) -> "xlsx"
-                            Regex("""\\bcsv\\b""", RegexOption.IGNORE_CASE).containsMatchIn(q) -> "csv"
+                            Regex("""\b(docx|word)\b""", RegexOption.IGNORE_CASE).containsMatchIn(q) -> "docx"
+                            Regex("""\b(xlsx|excel|spreadsheet)\b""", RegexOption.IGNORE_CASE).containsMatchIn(q) -> "xlsx"
+                            Regex("""\bcsv\b""", RegexOption.IGNORE_CASE).containsMatchIn(q) -> "csv"
                             else -> "pdf"
                         }
                         put("format", format)
-                        put("title", q.replace(Regex("""(?i)\\b(create|generate|make|export|save|download|a|an|the|as|into|to|pdf|docx|word|document|file)\\b"""), " ").trim().take(100).ifBlank { "LocalAI Document" })
+                        put("title", q.replace(Regex("""(?i)\b(create|generate|make|export|save|download|a|an|the|as|into|to|pdf|docx|word|document|file)\b"""), " ").trim().take(100).ifBlank { "LocalAI Document" })
                         val paragraphs = org.json.JSONArray()
                         answer.lines().map { it.trim() }.filter { it.isNotBlank() }.forEach { paragraphs.put(it) }
                         if (paragraphs.length() == 0) paragraphs.put(answer)
