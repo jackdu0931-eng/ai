@@ -896,9 +896,14 @@ class MainActivity : ComponentActivity() {
 
     private fun savePythonDocument(file: File) {
         when (file.extension.lowercase()) {
-            // Python prepares Markdown; the app's existing offline Chromium renderer
-            // creates the PDF with the same Unicode/table styling as manual PDF export.
+            "pdf" -> {
+                pendingPdfBytes = file.readBytes()
+                file.delete()
+                pdfCreator.launch(file.name)
+                status = "Python created the PDF. Choose where to save it."
+            }
             "md" -> {
+                // Backward compatibility for any Markdown document returned by older scripts.
                 val markdown = file.readText(Charsets.UTF_8)
                 file.delete()
                 exportPdf(markdown)
