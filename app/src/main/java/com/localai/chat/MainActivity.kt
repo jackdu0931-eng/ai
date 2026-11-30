@@ -918,7 +918,7 @@ class MainActivity : ComponentActivity() {
                     put("format", format.lowercase())
                     put("title", cleanTitle)
                     val paragraphs = org.json.JSONArray()
-                    cleanContent.split(Regex("\\n\s*\\n")).filter { it.isNotBlank() }.forEach { paragraphs.put(it.trim()) }
+                    cleanContent.split(Regex("\\n\\s*\\n")).filter { it.isNotBlank() }.forEach { paragraphs.put(it.trim()) }
                     if (paragraphs.length() == 0) paragraphs.put(cleanContent)
                     put("paragraphs", paragraphs)
                     put("sections", org.json.JSONArray())
