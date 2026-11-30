@@ -637,6 +637,49 @@ class MainActivity : ComponentActivity() {
         return explicitLookup.containsMatchIn(q) || freshness.containsMatchIn(q)
     }
 
+    /**
+     * Detect file-generation intent in Kotlin so small models do not need to
+     * recognise tools or emit a particular JSON structure.
+     */
+    private fun isDocumentCreationRequest(query: String): Boolean {
+        val q = query.trim().lowercase()
+        if (q.isBlank()) return false
+        val hasFormat = Regex(
+            """\\b(pdf|docx|doc|word|xlsx|xls|excel|csv)\\b|\\.(pdf|docx|doc|xlsx|xls|csv)\\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(q)
+        if (!hasFormat) return false
+
+        val creationIntent = Regex(
+            """\\b(create|generate|make|prepare|produce|export|save|download|convert|write|draft|build)\\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(q)
+        val desireIntent = Regex(
+            """\\b(i need|i want|i would like|can you|could you|please make|please create|please generate|give me|turn this into|convert this to)\\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(q)
+        val formatAsRequest = Regex(
+            """\\b(a|an|the|as|into|to|in)\\s+(pdf|docx|doc|word|xlsx|xls|excel|csv)\\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(q)
+
+        // Do not intercept informational questions such as "How do I create a PDF?"
+        val instructionalQuestion = Regex("""^\\s*how\\s+(do|can|to)\\b""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(q)
+        if (instructionalQuestion) return false
+        return creationIntent || desireIntent || formatAsRequest
+    }
+
+    private fun requestedDocumentFormat(query: String): String {
+        val q = query.lowercase()
+        return when {
+            Regex("""\\b(docx|doc|word)\\b""").containsMatchIn(q) -> "docx"
+            Regex("""\\b(xlsx|xls|excel|spreadsheet)\\b""").containsMatchIn(q) -> "xlsx"
+            Regex("""\\bcsv\\b""").containsMatchIn(q) -> "csv"
+            else -> "pdf"
+        }
+    }
+
     private fun send(text: String, regenerateIndex: Int? = null) {
         val q = text.trim()
         if (q.isEmpty() || busy) return
@@ -653,10 +696,7 @@ class MainActivity : ComponentActivity() {
         }
         val webForPrompt = webSearchEnabled
         val customSystemPrompt = systemPrompt.trim().ifBlank { DEFAULT_SYSTEM_PROMPT }
-        val wantsDocument = Regex(
-            """\b(create|generate|export|save|make|download)\b.*\b(pdf|docx|word|xlsx|excel|csv|document|file|report|assignment)\b""",
-            RegexOption.IGNORE_CASE
-        ).containsMatchIn(q)
+        val wantsDocument = isDocumentCreationRequest(q)
         busy = true
         liveOutput = ""; liveThinkingSummary = ""; streamingTokens = 0
         prefillTokensPerSecond = 0; tokensPerSecond = 0
@@ -787,12 +827,7 @@ class MainActivity : ComponentActivity() {
                 try {
                     status = "Creating document offline…"
                     val args = toolArguments ?: org.json.JSONObject().apply {
-                        val format = when {
-                            Regex("""\b(docx|word)\b""", RegexOption.IGNORE_CASE).containsMatchIn(q) -> "docx"
-                            Regex("""\b(xlsx|excel|spreadsheet)\b""", RegexOption.IGNORE_CASE).containsMatchIn(q) -> "xlsx"
-                            Regex("""\bcsv\b""", RegexOption.IGNORE_CASE).containsMatchIn(q) -> "csv"
-                            else -> "pdf"
-                        }
+                        val format = requestedDocumentFormat(q)
                         put("format", format)
                         put("title", q.replace(Regex("""(?i)\b(create|generate|make|export|save|download|a|an|the|as|into|to|pdf|docx|word|document|file)\b"""), " ").trim().take(100).ifBlank { "LocalAI Document" })
                         val paragraphs = org.json.JSONArray()
