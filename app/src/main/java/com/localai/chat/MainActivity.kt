@@ -1,6 +1,7 @@
 package com.localai.chat
 
 import android.net.Uri
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Bundle
@@ -174,6 +175,7 @@ class MainActivity : ComponentActivity() {
         if (uri != null) importDocument(uri)
     }
     private var pendingPdfBytes: ByteArray? = null
+    private var pendingHtmlBytes: ByteArray? = null
     private var pendingPythonDocument: File? = null
     private val documentEngine by lazy { PythonDocumentEngine(applicationContext) }
 
@@ -186,6 +188,17 @@ class MainActivity : ComponentActivity() {
                     ?: error("Unable to open the selected destination.")
             }.onSuccess { Toast.makeText(this, "PDF saved successfully", Toast.LENGTH_LONG).show() }
              .onFailure { Toast.makeText(this, "PDF save failed: ${it.message}", Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    private val htmlCreator = registerForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
+        val bytes = pendingHtmlBytes
+        pendingHtmlBytes = null
+        if (uri != null && bytes != null) {
+            runCatching {
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("Unable to open destination")
+            }.onSuccess { Toast.makeText(this, "HTML chat exported", Toast.LENGTH_LONG).show() }
+             .onFailure { Toast.makeText(this, "HTML export failed: ${it.message}", Toast.LENGTH_LONG).show() }
         }
     }
 
@@ -264,6 +277,7 @@ class MainActivity : ComponentActivity() {
                     onSystemPromptChange = { value -> systemPrompt = value; prefs.edit().putString("system_prompt", value).apply() },
                     runTerminal = ::runTerminalCommand,
                     send = ::send, regenerate = ::regenerate, stop = ::stopGeneration, exportPdf = ::exportPdf,
+                    exportChatHtml = ::exportChatHtml, shareChatHtml = ::shareChatHtml,
                     onContextChange = { contextSize = it; prefs.edit().putInt("context_size", it).apply() },
                     onBudgetChange = {
                         thinkingBudget = it
@@ -361,6 +375,41 @@ class MainActivity : ComponentActivity() {
             }.onFailure { status = "Import failed: ${it.message}" }
             busy = false
         }
+    }
+
+    private fun chatTitle(messages: List<ChatMessage>): String =
+        messages.firstOrNull { it.user }?.text?.lineSequence()?.firstOrNull()?.trim()?.take(42)?.ifBlank { null } ?: "New chat"
+
+    private fun buildChatHtml(messages: List<ChatMessage>): String {
+        val extensions = listOf(TablesExtension.create())
+        val parser = Parser.builder().extensions(extensions).build()
+        val renderer = HtmlRenderer.builder().extensions(extensions).build()
+        fun esc(v: String) = v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+        val title = chatTitle(messages)
+        val blocks = messages.map { m ->
+            val role = if (m.user) "You" else "Assistant"
+            val body = if (m.text.isBlank()) "" else renderer.render(parser.parse(m.text))
+            val files = m.attachments.joinToString("") { "<p class=\"attachment\">Attachment: ${esc(it.name)}</p>" }
+            "<section class=\"message ${if (m.user) "user" else "assistant"}\"><div class=\"role\">$role</div>$body$files</section>"
+        }.joinToString("\n")
+        return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>${esc(title)}</title><style>body{margin:0;background:#f3f5f8;color:#202938;font:15px/1.65 system-ui,sans-serif}main{max-width:900px;margin:36px auto;padding:0 20px}.header{padding:22px 26px;background:#173b67;color:white;border-radius:14px;margin-bottom:20px}h1{font-size:22px;margin:0}.meta{opacity:.8;font-size:12px}.message{padding:18px 22px;margin:14px 0;border-radius:13px;background:white;overflow-wrap:anywhere}.user{background:#eaf2fb}.role{font-size:12px;font-weight:700;color:#315b86;margin-bottom:8px;text-transform:uppercase}pre{white-space:pre-wrap;background:#172334;color:#eaf1fa;padding:14px;border-radius:8px;overflow:auto}code{background:#edf0f4;padding:2px 4px;border-radius:4px}pre code{background:transparent}blockquote{border-left:3px solid #6b91bb;padding-left:14px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccd5df;padding:7px;text-align:left}.attachment{font-size:12px;color:#63748a}footer{text-align:center;color:#718096;font-size:12px;padding:22px}</style></head><body><main><header class=\"header\"><h1>${esc(title)}</h1><div class=\"meta\">Exported from Local AI · ${messages.size} messages</div></header>$blocks<footer>Exported locally by Local AI</footer></main></body></html>"
+    }
+
+    private fun exportChatHtml(messages: List<ChatMessage>) {
+        if (messages.isEmpty()) return
+        pendingHtmlBytes = buildChatHtml(messages).toByteArray(Charsets.UTF_8)
+        val safe = chatTitle(messages).replace(Regex("[^A-Za-z0-9_-]"), "_").take(32).ifBlank { "chat" }
+        htmlCreator.launch("LocalAI_$safe.html")
+    }
+
+    private fun shareChatHtml(messages: List<ChatMessage>) {
+        if (messages.isEmpty()) return
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/html"
+            putExtra(Intent.EXTRA_SUBJECT, chatTitle(messages))
+            putExtra(Intent.EXTRA_TEXT, android.text.Html.fromHtml(buildChatHtml(messages), android.text.Html.FROM_HTML_MODE_LEGACY))
+        }
+        startActivity(Intent.createChooser(intent, "Share chat"))
     }
 
     private fun persistChatHistory() {
@@ -926,6 +975,7 @@ private fun ChatUi(
     contextNeedsReload: Boolean, pick: () -> Unit, pickDocument: () -> Unit, exportPdf: (String) -> Unit,
     removeDocument: (String) -> Unit, onWebSearchChange: (Boolean) -> Unit, onSystemPromptChange: (String) -> Unit,
     runTerminal: (String) -> Unit, send: (String) -> Unit, regenerate: (Int) -> Unit, stop: () -> Unit,
+    exportChatHtml: (List<ChatMessage>) -> Unit, shareChatHtml: (List<ChatMessage>) -> Unit,
     onContextChange: (Int) -> Unit, onBudgetChange: (Int) -> Unit,
     onThinkingModeChange: (String) -> Unit, onThinkingLevelChange: (String) -> Unit, onHistoryChange: (Int) -> Unit,
     onAdvancedSettingsChange: (Int, Int, Int, Int, Float, Int, Float, Float, Float) -> Unit,
@@ -959,7 +1009,7 @@ private fun ChatUi(
                     projects.forEach { Text(it, color = Color(0xFFD6DFEA), modifier = Modifier.padding(start = 10.dp)) }
                     Divider(color = Color(0xFF303946))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("RECENT CHATS", color = Color(0xFF8996A7), fontSize = 11.sp,
+                        Text("CHATS", color = Color(0xFF8996A7), fontSize = 11.sp,
                             modifier = Modifier.weight(1f))
                         if (selectedChatIndices.isNotEmpty()) {
                             TextButton(onClick = {
@@ -967,6 +1017,17 @@ private fun ChatUi(
                                 selectedChatIndices = emptySet()
                             }) {
                                 Text("Delete ${selectedChatIndices.size}", color = Color(0xFFFF8A80), fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    if (messages.isNotEmpty()) {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                            TextButton(onClick = { }, modifier = Modifier.fillMaxWidth()) {
+                                Text("●  ${chatTitle(messages)}", maxLines = 1, color = Color(0xFF8DD6A8))
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { exportChatHtml(messages) }) { Text("HTML", fontSize = 10.sp) }
+                                TextButton(onClick = { shareChatHtml(messages) }) { Text("Share", fontSize = 10.sp) }
                             }
                         }
                     }
@@ -986,6 +1047,8 @@ private fun ChatUi(
                             }, modifier = Modifier.weight(1f)) {
                                 Text(item.first, maxLines = 1, color = Color(0xFFD6DFEA))
                             }
+                            TextButton(onClick = { exportChatHtml(item.second) }) { Text("HTML", fontSize = 9.sp) }
+                            TextButton(onClick = { shareChatHtml(item.second) }) { Text("↗", fontSize = 12.sp) }
                         }
                     }
                     Spacer(Modifier.weight(1f))
