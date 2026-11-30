@@ -294,6 +294,12 @@ class MainActivity : ComponentActivity() {
                         chat.clear()
                         persistChatHistory()
                     },
+                    onRenameChat = { index, title ->
+                        if (index in recentChats.indices && title.isNotBlank()) {
+                            recentChats[index] = title.take(60) to recentChats[index].second
+                            persistChatHistory()
+                        }
+                    },
                     onOpenChat = { index ->
                         if (index in recentChats.indices) {
                             val selected = recentChats.removeAt(index)
@@ -857,7 +863,7 @@ class MainActivity : ComponentActivity() {
         }
         val html = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:900px;margin:32px auto;padding:0 18px;background:#f5f7fa;color:#1c2733}h1{color:#183b60}.message{padding:16px 20px;margin:16px 0;border-radius:14px;background:white;border:1px solid #dce3eb}.user{background:#eaf3ff}.message h3{margin:0 0 8px;font-size:13px;color:#46617d}.message pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:0}.attachments{font-size:12px;color:#60758b}details{margin-top:12px;color:#52677d}details pre{font-size:13px!important}</style></head><body><h1>${esc(title)}</h1><p>Exported from LocalAI</p>$body</body></html>"""
         if (share) {
-            val intent = Intent(Intent.ACTION_SEND).apply { type = "text/html"; putExtra(Intent.EXTRA_SUBJECT, title); putExtra(Intent.EXTRA_TEXT, android.text.Html.fromHtml(html, android.text.Html.FROM_HTML_MODE_LEGACY)) }
+            val intent = Intent(Intent.ACTION_SEND).apply { type = "text/html"; putExtra(Intent.EXTRA_SUBJECT, title); putExtra(Intent.EXTRA_TEXT, html) }
             startActivity(Intent.createChooser(intent, "Share chat"))
         } else {
             pendingHtml = html
@@ -972,6 +978,7 @@ private fun ChatUi(
     onThinkingModeChange: (String) -> Unit, onThinkingLevelChange: (String) -> Unit, onHistoryChange: (Int) -> Unit,
     onAdvancedSettingsChange: (Int, Int, Int, Int, Float, Int, Float, Float, Float) -> Unit,
     onNewChat: () -> Unit, onOpenChat: (Int) -> Unit, onDeleteChats: (List<Int>) -> Unit,
+    onRenameChat: (Int, String) -> Unit,
     onNewProject: (String) -> Unit,
     applyContext: () -> Unit
 ) {
@@ -985,6 +992,9 @@ private fun ChatUi(
     var terminalCommand by remember { mutableStateOf("pwd") }
     var liveThinkingExpanded by remember { mutableStateOf(false) }
     var selectedChatIndices by remember { mutableStateOf(setOf<Int>()) }
+    var renameChatIndex by remember { mutableIntStateOf(-1) }
+    var renameChatTitle by remember { mutableStateOf("") }
+    var showRenameChat by remember { mutableStateOf(false) }
     val scroll = rememberLazyListState()
     LaunchedEffect(messages.size) { if (messages.isNotEmpty()) scroll.animateScrollToItem(messages.lastIndex) }
     Surface(Modifier.fillMaxSize(), color = Color(0xFF101318)) {
@@ -1035,6 +1045,7 @@ private fun ChatUi(
                             }, modifier = Modifier.weight(1f)) {
                                 Text(item.first, maxLines = 1, color = Color(0xFFD6DFEA))
                             }
+                            TextButton(onClick = { renameChatIndex = index; renameChatTitle = item.first; showRenameChat = true }) { Text("✎", color = Color(0xFF9CC7FF)) }
                         }
                     }
                     }
@@ -1260,6 +1271,16 @@ private fun ChatUi(
                     TextButton(onClick = { showTerminal = false }, enabled = !terminalBusy) { Text("Close") }
                 }
             }
+        )
+    }
+
+    if (showRenameChat) {
+        AlertDialog(
+            onDismissRequest = { showRenameChat = false },
+            title = { Text("Rename conversation") },
+            text = { OutlinedTextField(value = renameChatTitle, onValueChange = { renameChatTitle = it }, label = { Text("Chat title") }, singleLine = true) },
+            confirmButton = { TextButton(onClick = { onRenameChat(renameChatIndex, renameChatTitle.trim()); showRenameChat = false }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { showRenameChat = false }) { Text("Cancel") } }
         )
     }
 
