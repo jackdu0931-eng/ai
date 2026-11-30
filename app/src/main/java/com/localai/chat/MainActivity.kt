@@ -1,6 +1,8 @@
 package com.localai.chat
 
 import android.net.Uri
+import android.content.Intent
+import android.content.ClipData
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Bundle
@@ -133,7 +135,7 @@ class MainActivity : ComponentActivity() {
     private var busy by mutableStateOf(false)
     private var contextSize by mutableIntStateOf(2048)
     private var thinkingBudget by mutableIntStateOf(3277)
-    private var thinkingMode by mutableStateOf("Auto")
+    private var thinkingMode by mutableStateOf("Off")
     private var historyTurns by mutableIntStateOf(4)
     private var maxOutputTokens by mutableIntStateOf(1024)
     private var thinkingLevel by mutableStateOf("Balanced")
@@ -201,6 +203,17 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.CreateDocument("text/csv")
     ) { uri -> copyPendingPythonDocument(uri) }
 
+    private var pendingHtml: String? = null
+    private val htmlCreator = registerForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
+        val html = pendingHtml
+        pendingHtml = null
+        if (uri != null && html != null) lifecycleScope.launch {
+            runCatching { contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(html) } ?: error("Unable to open destination.") }
+                .onSuccess { Toast.makeText(this@MainActivity, "HTML chat exported", Toast.LENGTH_LONG).show() }
+                .onFailure { Toast.makeText(this@MainActivity, "HTML export failed: ${it.message}", Toast.LENGTH_LONG).show() }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("generation_settings", MODE_PRIVATE)
@@ -208,7 +221,7 @@ class MainActivity : ComponentActivity() {
         systemPrompt = prefs.getString("system_prompt", DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT
         val savedContext = prefs.getInt("context_size", 4096)
         contextSize = savedContext
-        thinkingMode = prefs.getString("thinking_mode", "Auto") ?: "Auto"
+        thinkingMode = prefs.getString("thinking_mode", "Off") ?: "Off"
         historyTurns = prefs.getInt("history_turns", 4)
         maxOutputTokens = prefs.getInt("max_output_tokens", 2048)
         thinkingLevel = prefs.getString("thinking_level", "Balanced") ?: "Balanced"
@@ -264,6 +277,7 @@ class MainActivity : ComponentActivity() {
                     onSystemPromptChange = { value -> systemPrompt = value; prefs.edit().putString("system_prompt", value).apply() },
                     runTerminal = ::runTerminalCommand,
                     send = ::send, regenerate = ::regenerate, stop = ::stopGeneration, exportPdf = ::exportPdf,
+                    exportChatHtml = ::exportChatHtml,
                     onContextChange = { contextSize = it; prefs.edit().putInt("context_size", it).apply() },
                     onBudgetChange = {
                         thinkingBudget = it
@@ -681,6 +695,12 @@ class MainActivity : ComponentActivity() {
                                 """.trimIndent()).append("\n")
                         }
                         append("Follow the system instructions while answering the latest user request. Do not invent facts or sources. Do not output role labels or raw chat-template control tokens. ")
+                        if (thinkingMode == "On") {
+                            val budgetText = if (thinkingBudget < 0) "Use the available output budget for reasoning." else "Use at most approximately $thinkingBudget tokens for internal reasoning, then answer concisely."
+                            append("Reasoning is enabled. $budgetText Do not expose private chain-of-thought; provide only a brief conclusion or concise rationale when useful. ")
+                        } else {
+                            append("Reasoning mode is off. Answer directly and do not deliberately spend tokens on extended reasoning. ")
+                        }
                         when (thinkingLevel) {
                             "Fast" -> append("Be concise and focus on the answer. ")
                             "Balanced" -> append("Check important details and give a complete but concise answer. ")
@@ -825,6 +845,27 @@ class MainActivity : ComponentActivity() {
         send(chat[userIndex].text, index)
     }
 
+    private fun exportChatHtml(messages: List<ChatMessage>, share: Boolean) {
+        if (messages.isEmpty()) { status = "There is no chat to export."; return }
+        val title = messages.firstOrNull { it.user }?.text?.take(60)?.ifBlank { "LocalAI chat" } ?: "LocalAI chat"
+        fun esc(v: String) = v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        val body = messages.joinToString("\n") { m ->
+            val role = if (m.user) "You" else "Local AI"
+            val attachments = if (m.attachments.isEmpty()) "" else "<p class=\"attachments\">Attachments: ${m.attachments.joinToString { esc(it.name) }}</p>"
+            val thinking = if (!m.user && m.thinkingSummary.isNotBlank()) "<details><summary>Thinking summary</summary><pre>${esc(m.thinkingSummary)}</pre></details>" else ""
+            "<section class=\"message ${if (m.user) "user" else "assistant"}\"><h3>$role</h3><pre>${esc(m.text)}</pre>$attachments$thinking</section>"
+        }
+        val html = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:900px;margin:32px auto;padding:0 18px;background:#f5f7fa;color:#1c2733}h1{color:#183b60}.message{padding:16px 20px;margin:16px 0;border-radius:14px;background:white;border:1px solid #dce3eb}.user{background:#eaf3ff}.message h3{margin:0 0 8px;font-size:13px;color:#46617d}.message pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:0}.attachments{font-size:12px;color:#60758b}details{margin-top:12px;color:#52677d}details pre{font-size:13px!important}</style></head><body><h1>${esc(title)}</h1><p>Exported from LocalAI</p>$body</body></html>"""
+        if (share) {
+            val intent = Intent(Intent.ACTION_SEND).apply { type = "text/html"; putExtra(Intent.EXTRA_SUBJECT, title); putExtra(Intent.EXTRA_TEXT, android.text.Html.fromHtml(html, android.text.Html.FROM_HTML_MODE_LEGACY)) }
+            startActivity(Intent.createChooser(intent, "Share chat"))
+        } else {
+            pendingHtml = html
+            val safe = title.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40).ifBlank { "LocalAI-chat" }
+            htmlCreator.launch("$safe.html")
+        }
+    }
+
     private fun exportPdf(markdown: String) {
         if (markdown.isBlank()) return
         lifecycleScope.launch {
@@ -924,6 +965,7 @@ private fun ChatUi(
     promptTokens: Int, completionTokens: Int, usedTokens: Int,
     liveOutput: String, liveThinkingSummary: String, streamingTokens: Int, tokensPerSecond: Int,
     contextNeedsReload: Boolean, pick: () -> Unit, pickDocument: () -> Unit, exportPdf: (String) -> Unit,
+    exportChatHtml: (List<ChatMessage>, Boolean) -> Unit,
     removeDocument: (String) -> Unit, onWebSearchChange: (Boolean) -> Unit, onSystemPromptChange: (String) -> Unit,
     runTerminal: (String) -> Unit, send: (String) -> Unit, regenerate: (Int) -> Unit, stop: () -> Unit,
     onContextChange: (Int) -> Unit, onBudgetChange: (Int) -> Unit,
@@ -970,6 +1012,13 @@ private fun ChatUi(
                             }
                         }
                     }
+                    if (messages.isNotEmpty()) {
+                        Surface(color = Color(0xFF263C55), shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text("●  " + (messages.firstOrNull { it.user }?.text?.take(28) ?: "Current chat"),
+                                color = Color.White, fontSize = 12.sp, modifier = Modifier.padding(10.dp), maxLines = 2)
+                        }
+                    }
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                     recentChats.forEachIndexed { index, item ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
@@ -988,6 +1037,7 @@ private fun ChatUi(
                             }
                         }
                     }
+                    }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = { showSettings = true }) { Text("Settings") }
                 }
@@ -1004,6 +1054,8 @@ private fun ChatUi(
                     enabled = !busy, onSelect = onModelSelect, onAddModel = pick
                 )
                 Spacer(Modifier.weight(1f))
+                TextButton(onClick = { exportChatHtml(messages, false) }, enabled = messages.isNotEmpty()) { Text("Export HTML") }
+                TextButton(onClick = { exportChatHtml(messages, true) }, enabled = messages.isNotEmpty()) { Text("Share") }
                 TextButton(onClick = { showSettings = true }) { Text("Settings") }
                 OutlinedButton(onClick = pick, enabled = !busy) { Text(if (ready) "Change model" else "Select model") }
             }
@@ -1231,8 +1283,16 @@ private fun ChatUi(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     SettingDropdown("Context size", contextSize, listOf(1024, 2048, 4096, 8192, 16384, 24576, 32768), onContextChange)
-                    StringSettingDropdown("Thinking mode", thinkingMode, listOf("Auto", "On", "Off"), onThinkingModeChange)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Thinking", fontWeight = FontWeight.SemiBold)
+                            Text("Enable additional reasoning instructions for supported models.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(checked = thinkingMode == "On", onCheckedChange = { onThinkingModeChange(if (it) "On" else "Off") })
+                    }
                     StringSettingDropdown("Thinking level", thinkingLevel, listOf("Fast", "Balanced", "Deep"), onThinkingLevelChange)
+                    ThinkingBudgetDropdown(thinkingBudget, onBudgetChange)
+                    Text("Thinking budget is a prompt-level target. The model may not follow it exactly; Maximum output tokens remains the hard generation limit.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
                     SettingDropdown("Conversation history (turns)", historyTurns, listOf(1, 2, 4, 6, 8), onHistoryChange)
                     SettingDropdown("Maximum output tokens", maxOutputTokens, listOf(128, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096), {
                         onAdvancedSettingsChange(it, cpuThreads, promptBatchSize, microBatchSize, temperature, topK, topP, minP, repeatPenalty)
