@@ -178,6 +178,7 @@ class MainActivity : ComponentActivity() {
     private var pendingPdfBytes: ByteArray? = null
     private var pendingPythonDocument: File? = null
     private val documentEngine by lazy { PythonDocumentEngine(applicationContext) }
+    private val documentMcpClient by lazy { EmbeddedMcpDocumentClient(EmbeddedMcpDocumentServer(documentEngine)) }
 
     private val pdfCreator = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val bytes = pendingPdfBytes
@@ -837,7 +838,7 @@ class MainActivity : ComponentActivity() {
                         put("sections", org.json.JSONArray())
                         put("tables", org.json.JSONArray())
                     }
-                    val generatedFile = documentEngine.createDocument(args)
+                    val generatedFile = documentMcpClient.createDocument(args)
                     savePythonDocument(generatedFile)
                     answer = "Your ${generatedFile.extension.uppercase()} document is ready. Choose a location in the save dialog."
                 } catch (e: Exception) {
@@ -923,7 +924,7 @@ class MainActivity : ComponentActivity() {
                     put("sections", org.json.JSONArray())
                     put("tables", org.json.JSONArray())
                 }
-                val file = documentEngine.createDocument(args)
+                val file = documentMcpClient.createDocument(args)
                 savePythonDocument(file)
                 status = "Document created. Choose where to save it."
             } catch (e: Exception) {
