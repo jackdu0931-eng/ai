@@ -645,26 +645,26 @@ class MainActivity : ComponentActivity() {
         val q = query.trim().lowercase()
         if (q.isBlank()) return false
         val hasFormat = Regex(
-            """\\b(pdf|docx|doc|word|xlsx|xls|excel|csv)\\b|\\.(pdf|docx|doc|xlsx|xls|csv)\\b""",
+            """\b(pdf|docx|doc|word|xlsx|xls|excel|csv)\b|\\.(pdf|docx|doc|xlsx|xls|csv)\b""",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(q)
         if (!hasFormat) return false
 
         val creationIntent = Regex(
-            """\\b(create|generate|make|prepare|produce|export|save|download|convert|write|draft|build)\\b""",
+            """\b(create|generate|make|prepare|produce|export|save|download|convert|write|draft|build)\b""",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(q)
         val desireIntent = Regex(
-            """\\b(i need|i want|i would like|can you|could you|please make|please create|please generate|give me|turn this into|convert this to)\\b""",
+            """\b(i need|i want|i would like|can you|could you|please make|please create|please generate|give me|turn this into|convert this to)\b""",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(q)
         val formatAsRequest = Regex(
-            """\\b(a|an|the|as|into|to|in)\\s+(pdf|docx|doc|word|xlsx|xls|excel|csv)\\b""",
+            """\b(a|an|the|as|into|to|in)\s+(pdf|docx|doc|word|xlsx|xls|excel|csv)\b""",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(q)
 
         // Do not intercept informational questions such as "How do I create a PDF?"
-        val instructionalQuestion = Regex("""^\\s*how\\s+(do|can|to)\\b""", RegexOption.IGNORE_CASE)
+        val instructionalQuestion = Regex("""^\s*how\s+(do|can|to)\b""", RegexOption.IGNORE_CASE)
             .containsMatchIn(q)
         if (instructionalQuestion) return false
         return creationIntent || desireIntent || formatAsRequest
@@ -673,9 +673,9 @@ class MainActivity : ComponentActivity() {
     private fun requestedDocumentFormat(query: String): String {
         val q = query.lowercase()
         return when {
-            Regex("""\\b(docx|doc|word)\\b""").containsMatchIn(q) -> "docx"
-            Regex("""\\b(xlsx|xls|excel|spreadsheet)\\b""").containsMatchIn(q) -> "xlsx"
-            Regex("""\\bcsv\\b""").containsMatchIn(q) -> "csv"
+            Regex("""\b(docx|doc|word)\b""").containsMatchIn(q) -> "docx"
+            Regex("""\b(xlsx|xls|excel|spreadsheet)\b""").containsMatchIn(q) -> "xlsx"
+            Regex("""\bcsv\b""").containsMatchIn(q) -> "csv"
             else -> "pdf"
         }
     }
@@ -830,10 +830,10 @@ class MainActivity : ComponentActivity() {
                         val format = requestedDocumentFormat(q)
                         put("format", format)
                         put("title", q.replace(Regex("""(?i)\b(create|generate|make|export|save|download|a|an|the|as|into|to|pdf|docx|word|document|file)\b"""), " ").trim().take(100).ifBlank { "LocalAI Document" })
-                        val paragraphs = org.json.JSONArray()
-                        answer.lines().map { it.trim() }.filter { it.isNotBlank() }.forEach { paragraphs.put(it) }
-                        if (paragraphs.length() == 0) paragraphs.put(answer)
-                        put("paragraphs", paragraphs)
+                        // Pass the model's Markdown as Markdown; the Python engine parses
+                        // headings, lists and pipe tables into native document elements.
+                        put("markdown", answer)
+                        put("paragraphs", org.json.JSONArray())
                         put("sections", org.json.JSONArray())
                         put("tables", org.json.JSONArray())
                     }
@@ -917,7 +917,7 @@ class MainActivity : ComponentActivity() {
                     put("format", format.lowercase())
                     put("title", cleanTitle)
                     val paragraphs = org.json.JSONArray()
-                    cleanContent.split(Regex("\\n\\s*\\n")).filter { it.isNotBlank() }.forEach { paragraphs.put(it.trim()) }
+                    cleanContent.split(Regex("\\n\s*\\n")).filter { it.isNotBlank() }.forEach { paragraphs.put(it.trim()) }
                     if (paragraphs.length() == 0) paragraphs.put(cleanContent)
                     put("paragraphs", paragraphs)
                     put("sections", org.json.JSONArray())
