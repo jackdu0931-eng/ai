@@ -10,7 +10,7 @@ OUTPUT = Path(os.environ["HOME"]) / "generated_docs"
 OUTPUT.mkdir(parents=True, exist_ok=True)
 SUPPORTED = {"pdf", "docx", "xlsx", "csv"}
 MAX_ITEMS = 2000
-MAX_TEXT = 500000
+MAX_TEXT = 500000  # Input limit keeps offline document generation bounded.
 
 
 def _safe_name(value):
