@@ -277,6 +277,8 @@ class MainActivity : ComponentActivity() {
                     onSystemPromptChange = { value -> systemPrompt = value; prefs.edit().putString("system_prompt", value).apply() },
                     runTerminal = ::runTerminalCommand,
                     send = ::send, regenerate = ::regenerate, stop = ::stopGeneration, exportPdf = ::exportPdf,
+                    createDocument = ::createDocumentFromEditor,
+                    testPdf = ::createSamplePdf,
                     exportChatHtml = ::exportChatHtml,
                     onContextChange = { contextSize = it; prefs.edit().putInt("context_size", it).apply() },
                     onBudgetChange = {
@@ -872,6 +874,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun createDocumentFromEditor(format: String, title: String, content: String) {
+        val cleanTitle = title.trim().ifBlank { "LocalAI Document" }
+        val cleanContent = content.trim()
+        if (cleanContent.isBlank()) {
+            Toast.makeText(this, "Enter document content first.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (busy) return
+        busy = true
+        status = "Generating document offline…"
+        lifecycleScope.launch {
+            try {
+                val args = org.json.JSONObject().apply {
+                    put("format", format.lowercase())
+                    put("title", cleanTitle)
+                    val paragraphs = org.json.JSONArray()
+                    cleanContent.split(Regex("\\n\\s*\\n")).filter { it.isNotBlank() }.forEach { paragraphs.put(it.trim()) }
+                    if (paragraphs.length() == 0) paragraphs.put(cleanContent)
+                    put("paragraphs", paragraphs)
+                    put("sections", org.json.JSONArray())
+                    put("tables", org.json.JSONArray())
+                }
+                val file = documentEngine.createDocument(args)
+                savePythonDocument(file)
+                status = "Document created. Choose where to save it."
+            } catch (e: Exception) {
+                status = "Document generation failed: " + (e.message ?: e.javaClass.simpleName)
+                Toast.makeText(this@MainActivity, status, Toast.LENGTH_LONG).show()
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    private fun createSamplePdf() {
+        createDocumentFromEditor(
+            "pdf",
+            "LocalAI PDF Engine Test",
+            "This is a sample PDF generated locally by the Python document engine.\n\nIf you can open this file, the document engine and Android save workflow are working.\n\nNo language model or internet connection is required for this test."
+        )
+    }
+
     private fun exportPdf(markdown: String) {
         if (markdown.isBlank()) return
         lifecycleScope.launch {
@@ -976,6 +1020,7 @@ private fun ChatUi(
     promptTokens: Int, completionTokens: Int, usedTokens: Int,
     liveOutput: String, liveThinkingSummary: String, streamingTokens: Int, tokensPerSecond: Int,
     contextNeedsReload: Boolean, pick: () -> Unit, pickDocument: () -> Unit, exportPdf: (String) -> Unit,
+    createDocument: (String, String, String) -> Unit, testPdf: () -> Unit,
     exportChatHtml: (List<ChatMessage>, Boolean) -> Unit,
     removeDocument: (String) -> Unit, onWebSearchChange: (Boolean) -> Unit, onSystemPromptChange: (String) -> Unit,
     runTerminal: (String) -> Unit, send: (String) -> Unit, regenerate: (Int) -> Unit, stop: () -> Unit,
@@ -994,6 +1039,10 @@ private fun ChatUi(
     var showProjectDialog by remember { mutableStateOf(false) }
     var projectName by remember { mutableStateOf("") }
     var showTerminal by remember { mutableStateOf(false) }
+    var showDocumentDialog by remember { mutableStateOf(false) }
+    var documentTitle by remember { mutableStateOf("My Document") }
+    var documentBody by remember { mutableStateOf("") }
+    var documentFormat by remember { mutableStateOf("pdf") }
     var terminalCommand by remember { mutableStateOf("pwd") }
     var liveThinkingExpanded by remember { mutableStateOf(false) }
     var selectedChatIndices by remember { mutableStateOf(setOf<Int>()) }
@@ -1219,6 +1268,7 @@ private fun ChatUi(
                 ThinkingLevelSelector(thinkingLevel, onThinkingLevelChange)
                 FilterChip(selected = webSearchEnabled, onClick = { onWebSearchChange(!webSearchEnabled) },
                     label = { Text("Web Search", fontSize = 11.sp) })
+                OutlinedButton(onClick = { showDocumentDialog = true }, enabled = !busy) { Text("Create Document", fontSize = 11.sp) }
                 OutlinedButton(onClick = pickDocument, enabled = !busy) { Text("Attach", fontSize = 11.sp) }
                 OutlinedButton(onClick = { showTerminal = true }, enabled = !busy) { Text("Terminal", fontSize = 11.sp) }
             }
@@ -1247,6 +1297,47 @@ private fun ChatUi(
                 fontSize = 10.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
             }
         }
+    }
+
+    if (showDocumentDialog) {
+        AlertDialog(
+            onDismissRequest = { showDocumentDialog = false },
+            title = { Text("Create a document") },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Generated by the app's offline document engine. Qwen does not need to recognise or call a tool.",
+                        color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = documentFormat == "pdf", onClick = { documentFormat = "pdf" }, label = { Text("PDF") })
+                        FilterChip(selected = documentFormat == "docx", onClick = { documentFormat = "docx" }, label = { Text("Word (DOCX)") })
+                    }
+                    OutlinedTextField(value = documentTitle, onValueChange = { documentTitle = it },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("Document title") }, singleLine = true)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = {
+                            documentBody = messages.lastOrNull { !it.user }?.text.orEmpty()
+                        }, enabled = messages.any { !it.user }) { Text("Use latest AI answer") }
+                    }
+                    OutlinedTextField(value = documentBody, onValueChange = { documentBody = it },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 170.dp),
+                        label = { Text("Document content") }, placeholder = { Text("Paste or write the content to export…") },
+                        minLines = 7, maxLines = 12)
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = testPdf, enabled = !busy) { Text("Test PDF") }
+                    TextButton(onClick = {
+                        createDocument(documentFormat, documentTitle, documentBody)
+                        showDocumentDialog = false
+                    }, enabled = !busy && documentBody.isNotBlank()) { Text("Generate") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { showDocumentDialog = false }) { Text("Close") } }
+        )
     }
 
     if (showTerminal) {
