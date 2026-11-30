@@ -5,6 +5,7 @@ on:
     branches:
       - feature/offline-document-tools
       - feature/independent-documents-v1.4
+      - feature/embedded-offline-mcp-documents
   pull_request:
     branches:
       - main
