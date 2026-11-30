@@ -3,9 +3,10 @@ name: Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, release/cpu-history-v1.1, release/chat-library-v1.2]
+    branches: [main, release/cpu-history-v1.1, release/chat-library-v1.2, release/python-pdf-v1.3]
     paths:
       - "**/*.kt"
+      - "**/*.py"
       - "**/*.cpp"
       - "**/*.h"
       - "**/*.gradle.kts"
