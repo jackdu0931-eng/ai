@@ -119,6 +119,8 @@ class EmbeddedMcpDocumentClient(private val server: EmbeddedMcpDocumentServer) {
         check(result.optString("protocolVersion") == EmbeddedMcpDocumentServer.PROTOCOL_VERSION) {
             "MCP protocol version mismatch"
         }
+        // MCP lifecycle notification: initialization is complete.
+        server.handle(JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"))
         val tools = request("tools/list", JSONObject()).optJSONObject("result")?.optJSONArray("tools")
             ?: throw IllegalStateException("MCP server did not return its tool list")
         for (i in 0 until tools.length()) {
