@@ -238,6 +238,7 @@ class MainActivity : ComponentActivity() {
             savedModels.add((modelDisplayName ?: File(savedModelPath).name) to savedModelPath)
         }
         modelPath = savedModelPath
+        restoreChatHistory()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
                 primary = Color(0xFF9CC7FF), background = Color(0xFF101318),
@@ -277,6 +278,7 @@ class MainActivity : ComponentActivity() {
                     onNewChat = {
                         if (chat.isNotEmpty()) recentChats.add(0, (chat.firstOrNull { it.user }?.text?.take(32) ?: "Chat") to chat.toList())
                         chat.clear()
+                        persistChatHistory()
                     },
                     onOpenChat = { index ->
                         if (index in recentChats.indices) {
@@ -284,12 +286,14 @@ class MainActivity : ComponentActivity() {
                             if (chat.isNotEmpty()) recentChats.add(0, (chat.firstOrNull { it.user }?.text?.take(32) ?: "Chat") to chat.toList())
                             chat.clear()
                             chat.addAll(selected.second)
+                            persistChatHistory()
                         }
                     },
                     onDeleteChats = { indices ->
                         indices.sortedDescending().forEach { index ->
                             if (index in recentChats.indices) recentChats.removeAt(index)
                         }
+                        persistChatHistory()
                     },
                     onNewProject = { name ->
                         if (name.isNotBlank()) {
@@ -356,6 +360,65 @@ class MainActivity : ComponentActivity() {
                 loadSelectedModel()
             }.onFailure { status = "Import failed: ${it.message}" }
             busy = false
+        }
+    }
+
+    private fun persistChatHistory() {
+        runCatching {
+            fun encodeMessages(messages: List<ChatMessage>) = org.json.JSONArray().apply {
+                messages.forEach { message ->
+                    put(org.json.JSONObject().apply {
+                        put("text", message.text)
+                        put("user", message.user)
+                        put("thinkingSummary", message.thinkingSummary)
+                        put("attachments", org.json.JSONArray().apply {
+                            message.attachments.forEach { doc ->
+                                put(org.json.JSONObject().put("name", doc.name).put("text", doc.text))
+                            }
+                        })
+                    })
+                }
+            }
+            val root = org.json.JSONObject()
+            root.put("activeChat", encodeMessages(chat.toList()))
+            root.put("recentChats", org.json.JSONArray().apply {
+                recentChats.forEach { (title, messages) ->
+                    put(org.json.JSONObject().put("title", title).put("messages", encodeMessages(messages)))
+                }
+            })
+            getSharedPreferences("generation_settings", MODE_PRIVATE).edit()
+                .putString("chat_history_v1", root.toString()).apply()
+        }
+    }
+
+    private fun restoreChatHistory() {
+        runCatching {
+            val raw = getSharedPreferences("generation_settings", MODE_PRIVATE)
+                .getString("chat_history_v1", null) ?: return
+            val root = org.json.JSONObject(raw)
+            fun decodeMessages(array: org.json.JSONArray): List<ChatMessage> =
+                (0 until array.length()).mapNotNull { i ->
+                    val item = array.optJSONObject(i) ?: return@mapNotNull null
+                    val docs = item.optJSONArray("attachments") ?: org.json.JSONArray()
+                    val attachments = (0 until docs.length()).mapNotNull { j ->
+                        val doc = docs.optJSONObject(j) ?: return@mapNotNull null
+                        AttachedDocument(doc.optString("name"), doc.optString("text"))
+                    }
+                    ChatMessage(item.optString("text"), item.optBoolean("user"),
+                        item.optString("thinkingSummary"), attachments)
+                }
+            val active = root.optJSONArray("activeChat") ?: org.json.JSONArray()
+            chat.clear()
+            chat.addAll(decodeMessages(active))
+            val saved = root.optJSONArray("recentChats") ?: org.json.JSONArray()
+            recentChats.clear()
+            for (i in 0 until saved.length()) {
+                val item = saved.optJSONObject(i) ?: continue
+                val messages = decodeMessages(item.optJSONArray("messages") ?: org.json.JSONArray())
+                if (messages.isNotEmpty()) recentChats.add(item.optString("title", "Chat") to messages)
+            }
+        }.onFailure {
+            status = "Chat history could not be restored: " + it.message
         }
     }
 
@@ -560,9 +623,11 @@ class MainActivity : ComponentActivity() {
             val targetUserIndex = (regenerateIndex - 1 downTo 0).firstOrNull { chat[it].user } ?: return
             // Preserve the original user prompt and attachments; discard this answer and later turns.
             while (chat.size > targetUserIndex + 1) chat.removeAt(chat.lastIndex)
+            persistChatHistory()
         } else {
             chat.add(ChatMessage(q, true, attachments = attachedDocuments.toList()))
             attachedDocuments.clear()
+            persistChatHistory()
         }
         val webForPrompt = webSearchEnabled
         val customSystemPrompt = systemPrompt.trim().ifBlank { DEFAULT_SYSTEM_PROMPT }
@@ -732,11 +797,13 @@ class MainActivity : ComponentActivity() {
             if (answer.isNotBlank() || parsed.summary.isNotBlank()) {
                 val panelSummary = if (thinkingMode == "Off") "" else parsed.summary.trim()
                 chat.add(ChatMessage(answer.trim(), false, panelSummary))
+                persistChatHistory()
             } else if (hitContextLimit || hitOutputLimit || decoderError) {
                 chat.add(ChatMessage(
                     "I ran out of generation capacity before producing a complete answer. Increase the context size and/or maximum output tokens, then try again.",
                     false
                 ))
+                persistChatHistory()
             }
             liveOutput = ""
             liveThinkingSummary = ""
