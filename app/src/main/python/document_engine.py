@@ -25,6 +25,56 @@ def _text(value):
     return value
 
 
+def _parse_markdown(markdown, fallback_title):
+    """Convert common Markdown blocks into structured document elements."""
+    paragraphs, sections, tables = [], [], []
+    current_section = None
+    lines = str(markdown or "").replace("\r\n", "\n").split("\n")
+    i = 0
+
+    def clean(value):
+        value = value.strip()
+        value = re.sub(r"^\s*[-*+]\s+", "• ", value)
+        value = re.sub(r"^\s*\d+[.)]\s+", "• ", value)
+        value = re.sub(r"\\*\\*(.*?)\\*\\*", r"\1", value)
+        value = re.sub(r"(?<!\\*)\\*(?!\\*)(.*?)\\*(?!\\*)", r"\1", value)
+        value = re.sub(r"`{1,3}(.*?)`{1,3}", r"\1", value)
+        return value.strip()
+
+    while i < len(lines):
+        line = lines[i].strip()
+        if not line or line.startswith("```"):
+            i += 1
+            continue
+        if line.startswith("# "):
+            if not paragraphs and not sections and not tables:
+                fallback_title = clean(line[2:]) or fallback_title
+            else:
+                current_section = {"heading": clean(line.lstrip("# ").strip()), "paragraphs": []}
+                sections.append(current_section)
+            i += 1
+            continue
+        if line.startswith("## ") or line.startswith("### ") or line.startswith("#### "):
+            current_section = {"heading": clean(line.lstrip("# ").strip()), "paragraphs": []}
+            sections.append(current_section)
+            i += 1
+            continue
+        if line.startswith("|") and i + 1 < len(lines) and re.match(r"^\s*\|?\s*:?-{3,}", lines[i + 1].strip()):
+            rows = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                cells = [clean(cell) for cell in lines[i].strip().strip("|").split("|")]
+                if not all(re.fullmatch(r":?-{3,}:?", cell.replace(" ", "")) for cell in cells):
+                    rows.append(cells)
+                i += 1
+            if rows:
+                tables.append({"rows": rows})
+            continue
+        target = current_section["paragraphs"] if current_section else paragraphs
+        target.append(clean(line))
+        i += 1
+    return fallback_title, paragraphs, sections, tables
+
+
 def _normalise(data):
     if not isinstance(data, dict):
         raise ValueError("Document request must be an object")
@@ -35,6 +85,9 @@ def _normalise(data):
     paragraphs = data.get("paragraphs", [])
     sections = data.get("sections", [])
     tables = data.get("tables", [])
+    markdown = data.get("markdown", "")
+    if markdown and not paragraphs and not sections and not tables:
+        title, paragraphs, sections, tables = _parse_markdown(markdown, title)
     if not all(isinstance(x, list) for x in (paragraphs, sections, tables)):
         raise ValueError("paragraphs, sections and tables must be arrays")
     if sum(map(len, (paragraphs, sections, tables))) > MAX_ITEMS:
