@@ -46,3 +46,34 @@ After installing the APK, load a GGUF model and test:
 - `Create a CSV with three columns and five rows.`
 
 The first Gradle build downloads Chaquopy and Android build dependencies. Document generation itself works offline after installation.
+
+
+## Embedded MCP document tools
+
+The Android app now hosts an in-process MCP server and MCP client in Kotlin.
+The client performs the MCP JSON-RPC lifecycle:
+
+1. `initialize` with protocol version `2024-11-05`.
+2. `notifications/initialized`.
+3. `tools/list` to discover available document tools.
+4. `tools/call` to invoke the selected tool.
+
+The server exposes four tools: `create_pdf`, `create_docx`, `create_xlsx`, and `create_csv`.
+Each tool delegates file creation to the existing embedded Chaquopy Python document engine.
+The app-side request detector invokes the MCP client directly, so the local model does not
+need to emit tool-call JSON or understand MCP.
+
+### Android transport and offline operation
+
+This is an embedded in-memory transport: client and server exchange MCP JSON-RPC messages
+inside the app process. It intentionally does not open a localhost port, run a Python
+subprocess, or require a network connection. The protocol methods and tool schemas are
+MCP-shaped, while the transport is app-internal rather than stdio or Streamable HTTP.
+All document bytes are produced locally and then saved with Android Storage Access Framework.
+
+### Security
+
+Only the four fixed document tools are exposed. No arbitrary Python, shell command, or
+model-provided filesystem path is executed. The server selects the output format from the
+tool name and validates that the Python engine returned a non-empty file before the save UI
+receives it.
