@@ -301,22 +301,22 @@ def _make_pdf(path, title, paragraphs, sections, tables):
     y = top
 
     body = Paint(Paint.ANTI_ALIAS_FLAG)
-    body.setColor(Color.rgb(39, 51, 67))
+    body.setARGB(255, 39, 51, 67)
     body.setTextSize(10.5)
     body.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL))
 
     heading = Paint(Paint.ANTI_ALIAS_FLAG)
-    heading.setColor(Color.rgb(24, 65, 108))
+    heading.setARGB(255, 24, 65, 108)
     heading.setTextSize(16)
     heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
 
     title_paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    title_paint.setColor(Color.rgb(255, 255, 255))
+    title_paint.setARGB(255, 255, 255, 255)
     title_paint.setTextSize(23)
     title_paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD))
 
     small = Paint(Paint.ANTI_ALIAS_FLAG)
-    small.setColor(Color.rgb(105, 119, 137))
+    small.setARGB(255, 105, 119, 137)
     small.setTextSize(8)
 
     def start_page():
@@ -325,10 +325,10 @@ def _make_pdf(path, title, paragraphs, sections, tables):
         info = PdfDocument.PageInfo.Builder(page_width, page_height, page_number).create()
         page = document.startPage(info)
         canvas = page.getCanvas()
-        canvas.drawColor(Color.WHITE)
+        canvas.drawARGB(255, 255, 255, 255)
         canvas.drawRect(0, 0, page_width, 112, Paint(Paint.ANTI_ALIAS_FLAG))
         cover = Paint(Paint.ANTI_ALIAS_FLAG)
-        cover.setColor(Color.rgb(24, 57, 91))
+        cover.setARGB(255, 24, 57, 91)
         canvas.drawRect(0, 0, page_width, 112, cover)
         y = top + 8
 
@@ -415,11 +415,15 @@ def _make_pdf(path, title, paragraphs, sections, tables):
                 row_height = max(22, max(len(lines) for lines in wrapped) * 11 + 10)
                 ensure_space(row_height)
                 bg = Paint(Paint.ANTI_ALIAS_FLAG)
-                bg.setColor(Color.rgb(229, 239, 249) if row_index == 0 else
-                            (Color.rgb(246, 249, 252) if row_index % 2 == 0 else Color.WHITE))
+                if row_index == 0:
+                    bg.setARGB(255, 229, 239, 249)
+                elif row_index % 2 == 0:
+                    bg.setARGB(255, 246, 249, 252)
+                else:
+                    bg.setARGB(255, 255, 255, 255)
                 canvas.drawRect(left, y - 12, page_width - right, y - 12 + row_height, bg)
                 border = Paint(Paint.ANTI_ALIAS_FLAG)
-                border.setColor(Color.rgb(210, 221, 233))
+                border.setARGB(255, 210, 221, 233)
                 border.setStyle(Paint.Style.STROKE)
                 for col, lines in enumerate(wrapped):
                     x = left + col * col_width + 4
